@@ -40,6 +40,7 @@ import { shortcutFor } from './shortcuts.ts';
 import { trayHostPresent } from './tray-host.ts';
 import { loginItem } from './login-item.ts';
 import { chromeUserAgent } from './user-agent.ts';
+import { needsWaylandRelaunch, relaunchTarget } from './wayland-session.ts';
 
 const APP_NAME = 'Kainos Talk';
 /** Longest phone name the dock shows; the name comes from the phone. */
@@ -75,7 +76,12 @@ app.on('select-client-certificate', (event, _contents, _url, _list, callback) =>
 // The inbox page's pictures; only the inbox's session gets a handler for it.
 protocol.registerSchemesAsPrivileged([{ scheme: IMAGE_SCHEME, privileges: { standard: true, secure: true } }]);
 
-if (app.requestSingleInstanceLock()) {
+if (needsWaylandRelaunch(process.platform, process.env, process.argv)) {
+  // Started without XDG_SESSION_TYPE (the login service): start again on Wayland, at once.
+  process.env.XDG_SESSION_TYPE = 'wayland';
+  app.relaunch(relaunchTarget(process.env, process.execPath, process.argv));
+  app.exit(0);
+} else if (app.requestSingleInstanceLock()) {
   app.whenReady().then(start, (error: unknown) => {
     console.error(error);
     app.exit(1);
