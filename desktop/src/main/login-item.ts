@@ -1,6 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+// The autostart entry and the checkout launcher are Linux paths, built the same on any PC.
+import { posix } from 'node:path';
+
+const { dirname, join } = posix;
 
 /** Turns starting Kainos Talk at login on and off; the OS keeps the setting, not the app state. */
 export interface LoginItem {
