@@ -1,7 +1,8 @@
-import { MAX_SMS_TEXT, imageUrl, isPhoneNumber, type SmsApi, type SmsState } from '../shared/sms.ts';
-import type { CallEntry, SyncConversation, SyncMessage } from '../shared/sync-protocol.ts';
+import { CONTACTS_NOT_ALLOWED, MAX_SMS_TEXT, imageUrl, isPhoneNumber, mayHaveSent, type SmsApi, type SmsState } from '../shared/sms.ts';
+import type { CallEntry, Contact, SyncConversation, SyncMessage } from '../shared/sync-protocol.ts';
 import { callLabel, caller, clock, matchingCalls, timeline } from './calls.ts';
-import { findCode, groupCode, matching, splitBySender, unreadIn } from './texts.ts';
+import { findCode, groupCode } from '../shared/code.ts';
+import { matching, splitBySender, unreadIn } from './texts.ts';
 import './inbox.css';
 
 declare global {
@@ -163,6 +164,8 @@ let openKey: string | undefined;
 let tab: 'people' | 'notices' | 'calls' = 'people';
 /** A number to put in the call form the next time it opens (from a call with no conversation). */
 let dialPrefill = '';
+/** A number to put in the new-text form the next time it opens (Text back from a missed call). */
+let newTextPrefill = '';
 /** A failed call action the user dismissed; the bar shows the next one. */
 let dismissedFailure: string | null = null;
 /** What is wrong with the number in the call form, found before it goes to the phone. */
@@ -172,6 +175,19 @@ let newTextProblem: string | null = null;
 /** What the search box holds; both lists show matching conversations only. */
 let query = '';
 const drafts = new Map<string, string>();
+/** What the new-text form holds: it outlives the form, which is rebuilt each time it opens. */
+const newTextDraft = { to: '', body: '' };
+/** Failed texts already put back in their box, by request id: each goes back once. */
+const putBack = new Set<string>();
+/** Each conversation's text last put back, to take out of the box if the phone shows it went out. */
+const lastPutBack = new Map<string, { readonly id: string; readonly text: string }>();
+/**
+ * A reply submitted and not yet answered by a state from main: a second Enter stops here. Any
+ * state ends it, since one painted frame can hold both the send and its outcome.
+ */
+let replyPending = false;
+/** A reply just put back into the open thread's box: the caret goes to its end. */
+let justPutBack = false;
 const narrow = matchMedia('(max-width: 1499px)');
 
 // --- Setup screens: waiting for a phone, or a phone asking to pair ---
@@ -348,7 +364,10 @@ function renderOffline(s: SmsState, t: Texts): void {
     return;
   }
   const line = el('p');
-  line.append(el('b', '', 'Your phone is not connected.'), ' ', el('span', '', 'Open Kainos Talk on the phone, on the same Wi-Fi as this computer.'));
+  const hint = s.phone?.otherVersion
+    ? `${s.phone.name} runs an older Kainos Talk than this computer. Update the phone app so both run the same release.`
+    : 'Open Kainos Talk on the phone, on the same Wi-Fi as this computer or with Tailscale on.';
+  line.append(el('b', '', 'Your phone is not connected.'), ' ', el('span', '', hint));
   t.offline.replaceChildren(icon(ICON.linkOff), line);
 }
 
@@ -607,6 +626,203 @@ function showFullSize(src: string): void {
 const NEW_TEXT = '\u0000new';
 const DIAL = '\u0000dial';
 
+/** How long typing must pause before the phone is asked; each search crosses the network. */
+const SEARCH_DELAY_MS = 150;
+/** The longest search the phone takes. */
+const MAX_SEARCH = 100;
+
+interface ContactPicker {
+  /** The row above the field: its label, and the name of the person picked. */
+  readonly labelRow: HTMLElement;
+  /** The field with its list of matches. */
+  readonly field: HTMLElement;
+  /** Says how to allow contacts on the phone, once it refused. */
+  readonly hint: HTMLElement;
+  clear(): void;
+  /** Follows a new state: whether the phone searches contacts, and a number set by the page. */
+  update(s: SmsState): void;
+}
+
+/**
+ * Lets a number field take a name: what is typed is searched on the phone, and its contacts'
+ * numbers are listed under the field, one option each (an ARIA combobox). Picking one puts that
+ * number in the field and shows whose it is beside the label until the number changes. A typed
+ * number works as before. Matches stay on screen only; nothing about contacts is kept.
+ */
+function contactPicker(input: HTMLInputElement, labelText: string, onPick?: () => void): ContactPicker {
+  const label = el('label', '', labelText);
+  label.htmlFor = input.id;
+  const picked = el('span', 'picked');
+  picked.id = `${input.id}-picked`;
+  const labelRow = el('div', 'label-row');
+  labelRow.append(label, picked);
+  const list = el('ul', 'picks');
+  list.id = `${input.id}-picks`;
+  list.setAttribute('role', 'listbox');
+  list.setAttribute('aria-label', 'Contacts on your phone');
+  list.hidden = true;
+  const field = el('div', 'picker');
+  field.append(input, list);
+  const hint = el('p', 'field-hint', 'To pick people by name, allow contacts in Connect to PC on your phone.');
+  hint.id = `${input.id}-hint`;
+  hint.hidden = true;
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-controls', list.id);
+  input.setAttribute('aria-expanded', 'false');
+  input.spellcheck = false;
+
+  type Pick = { readonly name: string; readonly number: string; readonly label: string | null };
+  let options: Pick[] = [];
+  let active = -1;
+  let chosen: Pick | undefined;
+  /** Counts searches, so only the newest one's answer shows. */
+  let asked = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let canSearch = false;
+  let picking = false;
+  let lastValue = input.value;
+
+  const describe = () => {
+    const ids = [picked.textContent ? picked.id : '', hint.hidden ? '' : hint.id].filter(Boolean);
+    if (ids.length) input.setAttribute('aria-describedby', ids.join(' '));
+    else input.removeAttribute('aria-describedby');
+  };
+  const setChosen = (pick: Pick | undefined) => {
+    chosen = pick;
+    picked.textContent = pick?.name ?? '';
+    describe();
+  };
+  const mark = (index: number) => {
+    active = index;
+    list.querySelectorAll<HTMLElement>('[role=option]').forEach((option, i) => option.setAttribute('aria-selected', String(i === index)));
+    const option = list.children[index];
+    if (option) {
+      input.setAttribute('aria-activedescendant', option.id);
+      option.scrollIntoView({ block: 'nearest' });
+    } else input.removeAttribute('aria-activedescendant');
+  };
+  const close = () => {
+    list.hidden = true;
+    input.setAttribute('aria-expanded', 'false');
+    mark(-1);
+  };
+  const clear = () => {
+    asked++;
+    clearTimeout(timer);
+    options = [];
+    list.replaceChildren();
+    close();
+  };
+  const open = () => {
+    if (!options.length) return close();
+    list.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+  };
+  const show = (contacts: readonly Contact[]) => {
+    options = contacts.flatMap((contact) => contact.numbers.map((n) => ({ name: contact.name, number: n.number, label: n.label })));
+    list.replaceChildren(
+      ...options.map((pick, i) => {
+        const option = el('li', 'pick');
+        option.id = `${list.id}-${i}`;
+        option.setAttribute('role', 'option');
+        option.append(el('span', 'pick-name', pick.name), el('span', 'pick-label', pick.label ?? ''), el('span', 'pick-number', pick.number));
+        option.addEventListener('click', () => choose(i));
+        return option;
+      }),
+    );
+    mark(-1);
+    open();
+  };
+  const choose = (index: number) => {
+    const pick = options[index];
+    if (!pick) return;
+    clear();
+    picking = true;
+    input.value = pick.number;
+    // The form's own listeners keep its draft and clear its problem, as for typing.
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    picking = false;
+    setChosen(pick);
+    onPick?.();
+  };
+  const search = () => {
+    const query = input.value.trim();
+    if (!canSearch || !query || query.length > MAX_SEARCH) return clear();
+    const mine = ++asked;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      // The field may have gone with its form (another conversation opened) without a blur.
+      if (mine !== asked || !input.isConnected || document.activeElement !== input) return;
+      void api.findContacts(query).then((result) => {
+        // A newer search, an edit since, or the field left: this answer is stale.
+        if (mine !== asked || input.value.trim() !== query || document.activeElement !== input) return;
+        hint.hidden = result.ok || result.error !== CONTACTS_NOT_ALLOWED;
+        describe();
+        if (result.ok) show(result.contacts);
+        else clear();
+      });
+    }, SEARCH_DELAY_MS);
+  };
+
+  input.addEventListener('input', () => {
+    lastValue = input.value;
+    if (picking) return;
+    mark(-1);
+    if (chosen && input.value !== chosen.number) setChosen(undefined);
+    search();
+  });
+  input.addEventListener('keydown', (event) => {
+    const expanded = !list.hidden;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (!options.length) return;
+      event.preventDefault();
+      if (!expanded) {
+        open();
+        return mark(event.key === 'ArrowDown' ? 0 : options.length - 1);
+      }
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      mark((active + step + options.length + (active < 0 && step < 0 ? 1 : 0)) % options.length);
+    } else if (event.key === 'Enter' && expanded && active >= 0) {
+      // Picks the number instead of sending or calling.
+      event.preventDefault();
+      choose(active);
+    } else if (event.key === 'Escape') {
+      // A search still on its way would open the list again.
+      asked++;
+      clearTimeout(timer);
+      if (!expanded) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    }
+  });
+  input.addEventListener('blur', clear);
+  // A press on the list keeps the focus in the field, so it neither closes nor loses the caret.
+  list.addEventListener('mousedown', (event) => event.preventDefault());
+
+  return {
+    labelRow,
+    field,
+    hint,
+    clear,
+    update(s) {
+      canSearch = s.phone?.canFindContacts === true;
+      input.placeholder = canSearch ? 'Name or number' : 'Phone number';
+      const valueChanged = input.value !== lastValue;
+      if (!canSearch || valueChanged) clear();
+      if (!canSearch) hint.hidden = true;
+      // The page may have put another number in (a text back from the phone, a call to return).
+      if (valueChanged) {
+        lastValue = input.value;
+        setChosen(undefined);
+      } else describe();
+    },
+  };
+}
+
+const pickers = new WeakMap<HTMLInputElement, ContactPicker>();
+
 /** Nothing open in Calls: the middle pane is the call form. */
 function renderDial(s: SmsState, middle: HTMLElement): void {
   if (middle.dataset.key !== DIAL) {
@@ -615,11 +831,10 @@ function renderDial(s: SmsState, middle: HTMLElement): void {
     const form = el('form', 'new-form');
     const to = el('input', 'input');
     to.type = 'tel';
-    to.placeholder = 'Phone number';
     to.autocomplete = 'off';
     to.id = 'dial-to';
-    const toLabel = el('label', '', 'Number');
-    toLabel.htmlFor = to.id;
+    const picker = contactPicker(to, 'Number');
+    pickers.set(to, picker);
     const call = el('button', 'primary send');
     call.type = 'submit';
     call.append(icon(ICON.call), el('span', '', 'Call'));
@@ -628,8 +843,9 @@ function renderDial(s: SmsState, middle: HTMLElement): void {
     form.append(
       el('h1', '', 'Call a number'),
       el('p', 'lead', 'Your phone places the call, and connects to this computer over Bluetooth so you hear it here.'),
-      toLabel,
-      to,
+      picker.labelRow,
+      picker.field,
+      picker.hint,
       footer,
     );
     to.addEventListener('input', () => {
@@ -639,6 +855,7 @@ function renderDial(s: SmsState, middle: HTMLElement): void {
     });
     form.addEventListener('submit', (event) => {
       event.preventDefault();
+      picker.clear();
       if (call.disabled) return;
       dialProblem = isPhoneNumber(to.value) ? null : 'Type a phone number: digits, with spaces, dashes or a leading + if you like.';
       if (!dialProblem) api.dial({ number: to.value.trim() });
@@ -654,6 +871,7 @@ function renderDial(s: SmsState, middle: HTMLElement): void {
     to.value = dialPrefill;
     dialPrefill = '';
   }
+  pickers.get(to)?.update(s);
   const call = middle.querySelector<HTMLButtonElement>('.send')!;
   const note = middle.querySelector<HTMLParagraphElement>('.composer-note')!;
   const blocked = callBlocked(s);
@@ -681,15 +899,23 @@ function renderNewText(s: SmsState, middle: HTMLElement): void {
     const lead = el('p', 'lead');
     const to = el('input', 'input');
     to.type = 'tel';
-    to.placeholder = 'Phone number';
     to.autocomplete = 'off';
     to.id = 'new-to';
     const body = el('textarea', 'input tall');
+    // With a person picked, the text comes next.
+    const picker = contactPicker(to, 'To', () => body.focus());
+    pickers.set(to, picker);
     body.maxLength = MAX_SMS_TEXT;
     body.placeholder = 'Write your text';
     body.id = 'new-body';
-    const toLabel = el('label', '', 'To');
-    toLabel.htmlFor = to.id;
+    to.value = newTextDraft.to;
+    body.value = newTextDraft.body;
+    to.addEventListener('input', () => (newTextDraft.to = to.value));
+    body.addEventListener('input', () => {
+      newTextDraft.body = body.value;
+      // The number may be one left in place by the last send.
+      newTextDraft.to = to.value;
+    });
     const bodyLabel = el('label', '', 'Text');
     bodyLabel.htmlFor = body.id;
     const send = el('button', 'primary send');
@@ -697,7 +923,7 @@ function renderNewText(s: SmsState, middle: HTMLElement): void {
     send.append(icon(ICON.send), el('span', '', 'Send'));
     const footer = el('footer');
     footer.append(send, el('p', 'composer-note'));
-    form.append(el('h1', '', 'New text'), lead, toLabel, to, bodyLabel, body, footer);
+    form.append(el('h1', '', 'New text'), lead, picker.labelRow, picker.field, picker.hint, bodyLabel, body, footer);
     to.addEventListener('input', () => {
       if (!newTextProblem) return;
       newTextProblem = null;
@@ -705,6 +931,7 @@ function renderNewText(s: SmsState, middle: HTMLElement): void {
     });
     form.addEventListener('submit', (event) => {
       event.preventDefault();
+      picker.clear();
       if (!to.value.trim() || !body.value.trim() || send.disabled) return;
       newTextProblem = isPhoneNumber(to.value) ? null : 'Type a phone number: digits, with spaces, dashes or a leading + if you like.';
       if (newTextProblem) {
@@ -713,6 +940,9 @@ function renderNewText(s: SmsState, middle: HTMLElement): void {
       }
       api.send(to.value.trim(), body.value);
       body.value = '';
+      // The number stays in this form, as before, but the next one opens blank; a failed text
+      // comes back with its number.
+      newTextDraft.to = newTextDraft.body = '';
     });
     blank.append(form);
     middle.replaceChildren(blank);
@@ -724,6 +954,23 @@ function renderNewText(s: SmsState, middle: HTMLElement): void {
     : 'No texts yet. They appear on the left as they arrive on your phone; to see older ones, allow texts and contacts in Connect to PC on the phone.';
   const send = middle.querySelector<HTMLButtonElement>('.send')!;
   const note = middle.querySelector<HTMLParagraphElement>('.composer-note')!;
+  const body = middle.querySelector<HTMLTextAreaElement>('#new-body')!;
+  const to = middle.querySelector<HTMLInputElement>('#new-to')!;
+  if (newTextPrefill) {
+    newTextProblem = null;
+    to.value = newTextDraft.to = newTextPrefill;
+    newTextPrefill = '';
+  }
+  const back = s.newText.returned;
+  if (back && !putBack.has(back.id)) {
+    putBack.add(back.id);
+    // Never over newer typing, and never beside another number: Send would text someone else.
+    if (!body.value.trim() && (!to.value.trim() || to.value.trim() === back.to)) {
+      to.value = newTextDraft.to = back.to;
+      body.value = newTextDraft.body = back.text;
+    }
+  }
+  pickers.get(to)?.update(s);
   const connected = s.phone?.connected === true;
   send.disabled = !connected || s.newText.sending;
   send.lastElementChild!.textContent = s.newText.sending ? 'Sending…' : 'Send';
@@ -731,7 +978,7 @@ function renderNewText(s: SmsState, middle: HTMLElement): void {
   note.textContent = newTextProblem
     ? newTextProblem
     : s.newText.failure
-    ? `Not sent: ${s.newText.failure}.`
+    ? failureNote(s.newText.failure, back !== null && body.value === back.text, 'the conversation', 'Your text is back in the box.', 'Try again.')
     : connected
       ? 'Sent from your phone as a normal text.'
       : 'Your phone is not connected, so the text can’t go out.';
@@ -758,6 +1005,8 @@ function renderThread(s: SmsState, middle: HTMLElement): void {
     { ...conversation, unread: 0 },
     s.sending.includes(conversation.key),
     s.failures[conversation.key] ?? null,
+    s.returned[conversation.key]?.id ?? null,
+    s.sentAfterAll[conversation.key] ?? null,
     s.phone?.connected === true,
     items.filter((item) => item.kind === 'call'),
     callBlocked(s) ?? null,
@@ -824,8 +1073,10 @@ function renderThread(s: SmsState, middle: HTMLElement): void {
   middle.dataset.key = conversation.key;
   if (typing && textarea && !textarea.disabled) {
     textarea.focus();
-    textarea.setSelectionRange(...typing);
+    if (justPutBack) textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    else textarea.setSelectionRange(...typing);
   }
+  justPutBack = false;
   if (atBottom) bubbles.scrollTop = bubbles.scrollHeight;
   else bubbles.scrollTop = previousScroll!.scrollTop;
 }
@@ -856,6 +1107,27 @@ function composerFor(s: SmsState, conversation: SyncConversation, existing: HTML
   const connected = s.phone?.connected === true;
   const sending = s.sending.includes(conversation.key);
   textarea.disabled = !connected || !conversation.canReply;
+  // A failed reply goes back in the box once, even while the box is off (the phone dropped, and
+  // the text waits for it), but never over newer typing.
+  const back = s.returned[conversation.key];
+  if (back && !putBack.has(back.id)) {
+    putBack.add(back.id);
+    if (!textarea.value.trim()) {
+      textarea.value = back.text;
+      drafts.set(conversation.key, back.text);
+      lastPutBack.set(conversation.key, back);
+      justPutBack = true;
+    }
+  }
+  // The phone showed that the text went out after all: out of the box, unless it was edited.
+  const earlier = lastPutBack.get(conversation.key);
+  if (earlier && back?.id !== earlier.id) {
+    lastPutBack.delete(conversation.key);
+    if (s.sentAfterAll[conversation.key] === earlier.id && textarea.value === earlier.text) {
+      textarea.value = '';
+      drafts.delete(conversation.key);
+    }
+  }
   const send = el('button', 'send');
   send.type = 'submit';
   send.toggleAttribute('data-sending', sending);
@@ -870,22 +1142,34 @@ function composerFor(s: SmsState, conversation: SyncConversation, existing: HTML
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     const text = textarea.value.trim();
-    if (!text || textarea.disabled) return;
+    // Enter still submits while a reply is on its way; one at a time keeps each outcome its own.
+    if (!text || textarea.disabled || sending || replyPending || state?.sending.includes(conversation.key)) return;
+    replyPending = true;
     api.reply(conversation.key, text);
     textarea.value = '';
     drafts.delete(conversation.key);
   });
   const failure = s.failures[conversation.key];
   let note: string | undefined;
-  if (failure) note = `Not sent: ${failure}. Try again, or reply on the phone.`;
+  if (failure) note = failureNote(failure, back !== undefined && textarea.value === back.text, 'the thread', 'Your reply is back in the box: try again, or reply on the phone.', 'Try again, or reply on the phone.');
   else if (!connected) note = 'Your phone is not connected, so replies can’t go out.';
-  else if (!conversation.canReply) note = 'Reply on the phone: its notification for this conversation is gone.';
+  else if (!conversation.canReply)
+    note = conversation.isGroup ? 'Reply on the phone: a group can be replied to from here only while the phone still shows its notification.' : 'Reply on the phone: its notification for this conversation is gone.';
   if (note) {
     const p = el('p', 'composer-note', note);
     p.toggleAttribute('data-failed', Boolean(failure));
     form.append(p);
   }
   return form;
+}
+
+/**
+ * Why a text didn't go, and what to do next: after a lost link the phone may have sent it anyway.
+ * The box is mentioned only when the text is back in it.
+ */
+function failureNote(failure: string, inBox: boolean, where: string, retryInBox: string, retry: string): string {
+  if (mayHaveSent(failure)) return `Not confirmed: ${failure}. It may have gone out. Check ${where} before ${inBox ? 'you send it' : 'writing it'} again.`;
+  return `Not sent: ${failure}. ${inBox ? retryInBox : retry}`;
 }
 
 /**
@@ -926,6 +1210,7 @@ let shown = false;
 
 function render(s: SmsState): void {
   state = s;
+  replyPending = false;
   const total = s.conversations.reduce((sum, c) => sum + c.unread, 0);
   // The dock reads the unread count from this title, as for every other service, hidden or not.
   document.title = total ? `(${total > 99 ? '99+' : total}) Texts` : 'Texts';
@@ -959,6 +1244,28 @@ api.onShown((now) => {
 api.onState(render);
 // A desktop notification was clicked: show that conversation, in its list.
 api.onOpenKey(open);
+// A missed-call notification was clicked: show the Calls list.
+api.onOpenCalls(() => {
+  tab = 'calls';
+  if (state && texts) renderTexts(state);
+});
+// Text back from a missed call with no conversation yet: open New text with its number filled in.
+api.onOpenNewText((number) => {
+  newTextPrefill = number;
+  openKey = undefined;
+  tab = 'people';
+  if (state && texts) renderTexts(state);
+  const body = texts?.middle.querySelector<HTMLTextAreaElement>('#new-body');
+  if (body && !body.disabled) body.focus();
+});
+// Call back from a missed call: the call form with its number, which shows the call starting or
+// why it can't (no phone, another call on).
+api.onOpenDial((number) => {
+  dialPrefill = number;
+  openKey = undefined;
+  tab = 'calls';
+  if (state && texts) renderTexts(state);
+});
 // No state while the phone sync is still starting; it comes with the first change.
 void api.getState().then((s) => {
   if (s) render(s);

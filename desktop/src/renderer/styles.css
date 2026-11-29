@@ -274,6 +274,20 @@ ul {
 .dock[data-compact] .tab:not([aria-current='page']) {
   padding-right: 5px;
 }
+/* With no names, the active tab's well alone is too faint a cue: it also gets a short accent
+   bar under its icon, the accent Texts marks its selected row with. A loading tab has its
+   outline instead. */
+.dock[data-icons] .tab[aria-current='page']:not([data-status='loading'])::before {
+  content: '';
+  position: absolute;
+  bottom: 1px;
+  left: 20px; /* under the icon (5px padding, half the 30px tile), not between it and a badge */
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  transform: translateX(-50%);
+}
 .dock[data-icons] .tab .name,
 .dock[data-compact] .tab:not([aria-current='page']) .name {
   display: none;
@@ -325,6 +339,31 @@ ul {
   background: var(--alert);
 }
 .link[data-off] span {
+  color: var(--alert);
+}
+/* The phone's battery, in place of "connected": a glyph that fills with the level, then the level.
+   Charging, the fill and a bolt take the accent; low and not charging, it all turns alert. */
+.link .battery {
+  display: flex;
+  gap: 3px;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.link .battery rect {
+  fill: currentColor;
+  stroke: none;
+}
+.link .battery[data-charging] rect,
+.link .battery .bolt {
+  fill: var(--accent);
+  stroke: none;
+}
+.link .battery svg.bolt {
+  width: 15px;
+  height: 15px;
+  margin: 0 -1px 0 -2px;
+}
+.link .battery[data-low] {
   color: var(--alert);
 }
 

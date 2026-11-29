@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -34,10 +35,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kainos.talk.sync.FoundPc
 import app.kainos.talk.sync.PairingState
 import app.kainos.talk.sync.SaveFolder
+import app.kainos.talk.sync.SharedFolders
 import app.kainos.talk.sync.SyncControl
 import app.kainos.talk.sync.SyncStatus
 import app.kainos.talk.ui.theme.SwitchboardShapes
@@ -211,6 +214,7 @@ private fun PairedPanel(status: SyncStatus, onForget: () -> Unit, onSmsAccess: (
     SmsAccess(onGranted = onSmsAccess)
     CallAccess(onGranted = onSmsAccess)
     SaveFolderChoice()
+    SharedFoldersSection()
     FileNotificationAccess()
     Text(
         "If the computer gets a new address on your Wi-Fi, this phone finds it again by itself.",
@@ -323,6 +327,78 @@ private fun SaveFolderChoice() {
             })
         }
     }
+}
+
+/**
+ * Folders the user explicitly shares with the paired PC so it can browse and download their files.
+ * Nothing is shared until a folder is added with Android's folder picker.
+ */
+@Composable
+private fun SharedFoldersSection() {
+    val context = LocalContext.current
+    val c = MaterialTheme.switchboard
+    val sp = MaterialTheme.spacing
+    val s = MaterialTheme.sizes
+    val store = remember { SharedFolders(context) }
+    var folders by remember { mutableStateOf(store.list()) }
+    var addFailed by remember { mutableStateOf(false) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree != null) {
+            addFailed = runCatching { store.add(tree) }.isFailure
+            folders = store.list()
+        }
+    }
+    Text(
+        "Folders the PC can open",
+        style = MaterialTheme.typography.titleSmall,
+        color = c.ink,
+        modifier = Modifier.padding(top = sp.xs).semantics { heading() },
+    )
+    Text(
+        "Your computer sees only the folders you add here.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = c.soft,
+    )
+    if (addFailed) {
+        Text(
+            "Couldn't add that folder. Try another folder.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = c.alert,
+        )
+    }
+    if (folders.isNotEmpty()) {
+        Column(Modifier.fillMaxWidth().clip(SwitchboardShapes.card).background(c.board)) {
+            folders.forEachIndexed { index, folder ->
+                if (index > 0) HorizontalDivider(thickness = s.hairline, color = c.edge)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = s.touch)
+                        .padding(horizontal = sp.lg, vertical = sp.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        folder.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = c.ink,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = sp.md),
+                    )
+                    LinkButton(
+                        "Remove",
+                        onClick = {
+                            store.remove(folder.rootId)
+                            addFailed = false
+                            folders = store.list()
+                        },
+                        modifier = Modifier.semantics { contentDescription = "Remove ${folder.name}" },
+                    )
+                }
+            }
+        }
+    }
+    LinkButton("Add folder", onClick = { pick.launch(null) })
 }
 
 /** Offers a notification when files arrive from the computer, so tapping it opens the file. */

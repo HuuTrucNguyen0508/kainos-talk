@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { frameHash, isLocalAddress, isTailnetAddress, pairingCode, tailnetAddresses, parsePhoneFrame, safeFileName, type PcFrame } from './sync-protocol.ts';
+import { MAX_BROWSE_ENTRIES, MAX_CONTACTS, MAX_CONTACT_NUMBERS, PC_CAPS, frameHash, isLocalAddress, isTailnetAddress, pairingCode, pairingCommit, tailnetAddresses, parseContactsRequest, parseFilesRequest, parsePhoneFrame, safeFileName, type PcFrame } from './sync-protocol.ts';
 
 const vectors = JSON.parse(readFileSync(new URL('../../../protocol/sms-sync-vectors.json', import.meta.url), 'utf8')) as {
   pairing: { pcFingerprint: string; phoneFingerprint: string; phoneNonce: string; pcNonce: string; code: string }[];
@@ -13,6 +13,14 @@ const vectors = JSON.parse(readFileSync(new URL('../../../protocol/sms-sync-vect
   transferFrames: { frame: string; from: 'either' | 'phone'; parsed: PcFrame }[];
   invalidTransferFrames: string[];
   fileNames: { offered: string; saved: string }[];
+  pairingCommit: { nonce: string; commit: string }[];
+  protocol7Frames: { frame: string; from: 'phone' | 'pc'; parsed: unknown }[];
+  invalidProtocol7Frames: string[];
+  unknownFrames: string[];
+  filesFrames: { frame: string; from: 'phone' | 'pc'; parsed: unknown }[];
+  invalidFilesFrames: string[];
+  contactsFrames: { frame: string; from: 'phone' | 'pc'; parsed: unknown }[];
+  invalidContactsFrames: string[];
 };
 
 test('pairing codes match the shared vectors', () => {
@@ -61,7 +69,7 @@ test('the welcome lists only Tailscale addresses, IPv4 first', () => {
 test('phone frames are checked field by field', () => {
   assert.deepEqual(parsePhoneFrame('{"t":"pong"}'), { t: 'pong' });
   assert.equal(parsePhoneFrame('{"t":"hello","v":2}'), undefined);
-  assert.deepEqual(parsePhoneFrame('{"t":"hello","v":2,"deviceId":"d"}'), { t: 'hello', v: 2, deviceId: 'd' });
+  assert.deepEqual(parsePhoneFrame('{"t":"hello","v":2,"deviceId":"d"}'), { t: 'hello', v: 2, deviceId: 'd', caps: [] }, 'an old hello parses, to be denied its version');
   assert.equal(parsePhoneFrame('not json'), undefined);
   assert.equal(parsePhoneFrame('{"t":"conversation","conversation":{"key":"k","title":"T","isGroup":false,"unread":1,"lastActivityMs":1,"canReply":true,"messages":[{"id":1}]}}'), undefined);
   const ok = parsePhoneFrame('{"t":"conversation","conversation":{"key":"k","title":"T","isGroup":false,"unread":2.7,"lastActivityMs":1,"canReply":true,"messages":[{"id":"a","sender":null,"text":"hi","timeMs":1,"outgoing":true,"status":"sent","media":null}]}}');
@@ -126,4 +134,117 @@ test('transfer frames out of range are refused', () => {
 
 test('an offered file name is saved under the name the vectors give', () => {
   for (const v of vectors.fileNames) assert.equal(safeFileName(v.offered), v.saved, JSON.stringify(v.offered));
+});
+
+test('the pairing commitment matches the shared vectors', () => {
+  assert.equal(vectors.pairingCommit.length, 3);
+  for (const v of vectors.pairingCommit) assert.equal(pairingCommit(v.nonce), v.commit, v.nonce);
+});
+
+test('protocol 7 frames: the phone\'s parse exactly, and the PC builds its own exactly', () => {
+  assert.equal(vectors.protocol7Frames.length, 6);
+  for (const v of vectors.protocol7Frames) {
+    if (v.from === 'phone') {
+      assert.deepEqual(parsePhoneFrame(v.frame), v.parsed, v.frame);
+    } else {
+      // Built the way sms-sync builds it, keys in its order.
+      const ring: PcFrame = { t: 'ring', id: (v.parsed as { id: string }).id };
+      assert.equal(JSON.stringify(ring), v.frame);
+    }
+  }
+  assert.deepEqual(PC_CAPS, ['battery', 'ring', 'files', 'contacts']);
+});
+
+test('protocol 7 frames that fail their checks are refused', () => {
+  assert.equal(vectors.invalidProtocol7Frames.length, 11);
+  for (const frame of vectors.invalidProtocol7Frames) assert.equal(parsePhoneFrame(frame), undefined, frame);
+  assert.equal(parsePhoneFrame(`{"t":"hello","v":7,"deviceId":"d","caps":${JSON.stringify(Array.from({ length: 21 }, (_, i) => `c${i}`))}}`), undefined, 'at most 20 caps');
+  assert.equal(parsePhoneFrame(`{"t":"hello","v":7,"deviceId":"d","caps":["${'c'.repeat(41)}"]}`), undefined, 'each at most 40 characters');
+  assert.equal(parsePhoneFrame('{"t":"hello","v":7,"deviceId":"d","caps":[""]}'), undefined, 'and not empty');
+});
+
+test('an old pair parses only so it can be denied its version', () => {
+  assert.deepEqual(parsePhoneFrame('{"t":"pair","v":6,"device":"Pixel 9","nonce":"bm9uY2U="}'), { t: 'pair', v: 6, device: 'Pixel 9', commit: null });
+  assert.equal(parsePhoneFrame('{"t":"pair","v":6,"device":"Pixel 9"}'), undefined);
+});
+
+test('frame types neither side knows are ignored, but the PC\'s own types from the phone are refused', () => {
+  assert.equal(vectors.unknownFrames.length, 2);
+  for (const frame of vectors.unknownFrames) assert.deepEqual(parsePhoneFrame(frame), { t: 'ignored' }, frame);
+  assert.equal(parsePhoneFrame('{"t":"ring","id":"r-1"}'), undefined, 'the phone never sends ring');
+  assert.equal(parsePhoneFrame('{"t":"welcome"}'), undefined);
+  assert.equal(parsePhoneFrame('{"x":1}'), undefined, 'a frame with no type');
+});
+
+test("files frames: the phone's parse exactly, and the PC builds its own exactly", () => {
+  assert.ok(vectors.filesFrames.length > 0);
+  for (const v of vectors.filesFrames) {
+    if (v.from === 'phone') {
+      assert.deepEqual(parsePhoneFrame(v.frame), v.parsed, v.frame);
+      continue;
+    }
+    // Built the way sms-sync builds it, keys in its order; the phone's check reads it back.
+    const parsed = v.parsed as Extract<PcFrame, { t: 'browse' | 'fetch' }>;
+    const built: PcFrame = parsed.t === 'browse' ? { t: 'browse', id: parsed.id, ref: parsed.ref, offset: parsed.offset } : { t: 'fetch', id: parsed.id, ref: parsed.ref };
+    assert.equal(JSON.stringify(built), v.frame);
+    assert.deepEqual(parseFilesRequest(v.frame), v.parsed, v.frame);
+  }
+});
+
+test('files frames that fail their checks are refused', () => {
+  assert.ok(vectors.invalidFilesFrames.length > 0);
+  for (const frame of vectors.invalidFilesFrames) {
+    const t = (JSON.parse(frame) as { t: string }).t;
+    if (t === 'browse' || t === 'fetch') assert.equal(parseFilesRequest(frame), undefined, frame);
+    else assert.equal(parsePhoneFrame(frame), undefined, frame);
+  }
+  const entry = { ref: 'r1:a', name: 'a', dir: false, size: 1, mtimeMs: 0, mime: null };
+  const result = (patch: object) => JSON.stringify({ t: 'browseResult', id: 'b1', ok: true, error: null, path: [], parent: null, entries: [entry], total: 1, ...patch });
+  assert.equal(parsePhoneFrame(result({}))?.t, 'browseResult');
+  assert.equal(parsePhoneFrame(result({ entries: [{ ...entry, name: 'a\u0000b' }] })), undefined, 'a NUL in a name');
+  assert.equal(parsePhoneFrame(result({ entries: [{ ...entry, name: 'n'.repeat(256) }] })), undefined, 'a name over 255');
+  assert.equal(parsePhoneFrame(result({ entries: [{ ...entry, size: 1.5 }] })), undefined, 'a fractional size');
+  assert.equal(parsePhoneFrame(result({ entries: [{ ...entry, mtimeMs: -1 }] })), undefined, 'a time before 1970');
+  assert.equal(parsePhoneFrame(result({ entries: [{ ...entry, ref: '' }] })), undefined, 'an empty ref');
+  assert.equal(parsePhoneFrame(result({ entries: [{ ...entry, ref: 'r'.repeat(1001) }] })), undefined, 'a ref over 1000');
+  assert.equal(parsePhoneFrame(result({ path: ['a/b'] })), undefined, 'a path name with a slash');
+  assert.equal(parsePhoneFrame(result({ parent: '' })), undefined, 'an empty parent');
+  assert.equal(parsePhoneFrame(result({ total: 2.5 })), undefined);
+  assert.equal(parsePhoneFrame(result({ entries: Array.from({ length: MAX_BROWSE_ENTRIES }, () => entry) }))?.t, 'browseResult', '500 entries');
+  assert.equal(parsePhoneFrame(result({ entries: Array.from({ length: MAX_BROWSE_ENTRIES + 1 }, () => entry) })), undefined, '501 entries');
+  assert.equal(parseFilesRequest(`{"t":"fetch","id":"g1","ref":"${'r'.repeat(1000)}"}`)?.t, 'fetch', 'the longest ref');
+  assert.equal(parsePhoneFrame('{"t":"browse","id":"b1","ref":null,"offset":0}'), undefined, 'the phone never sends browse');
+  assert.equal(parsePhoneFrame('{"t":"fetch","id":"g1","ref":"r1:a"}'), undefined, 'nor fetch');
+});
+
+test("contacts frames: the phone's parse exactly, and the PC builds its own exactly", () => {
+  assert.ok(vectors.contactsFrames.length > 0);
+  for (const v of vectors.contactsFrames) {
+    if (v.from === 'phone') {
+      assert.deepEqual(parsePhoneFrame(v.frame), v.parsed, v.frame);
+      continue;
+    }
+    // Built the way sms-sync builds it, keys in its order; the phone's check reads it back.
+    const parsed = v.parsed as Extract<PcFrame, { t: 'findContacts' }>;
+    const built: PcFrame = { t: 'findContacts', id: parsed.id, query: parsed.query };
+    assert.equal(JSON.stringify(built), v.frame);
+    assert.deepEqual(parseContactsRequest(v.frame), v.parsed, v.frame);
+  }
+});
+
+test('contacts frames that fail their checks are refused', () => {
+  assert.ok(vectors.invalidContactsFrames.length > 0);
+  for (const frame of vectors.invalidContactsFrames) {
+    if ((JSON.parse(frame) as { t: string }).t === 'findContacts') assert.equal(parseContactsRequest(frame), undefined, frame);
+    else assert.equal(parsePhoneFrame(frame), undefined, frame);
+  }
+  const contact = { name: 'A', numbers: [{ number: '123', label: null }] };
+  const result = (patch: object) => JSON.stringify({ t: 'contactsResult', id: 'c1', ok: true, error: null, contacts: [contact], ...patch });
+  assert.equal(parsePhoneFrame(result({ contacts: Array.from({ length: MAX_CONTACTS }, () => contact) }))?.t, 'contactsResult', '20 contacts');
+  const numbers = Array.from({ length: MAX_CONTACT_NUMBERS }, () => ({ number: '1'.repeat(40), label: 'l'.repeat(40) }));
+  assert.equal(parsePhoneFrame(result({ contacts: [{ name: 'n'.repeat(200), numbers }] }))?.t, 'contactsResult', 'the longest name, numbers and labels');
+  assert.equal(parsePhoneFrame(result({ ok: false, error: 'e'.repeat(200), contacts: [] }))?.t, 'contactsResult', 'the longest error');
+  assert.equal(parsePhoneFrame(result({ contacts: [{ ...contact, numbers: [{ number: '123', label: 7 }] }] })), undefined, 'a label that is not text');
+  assert.equal(parseContactsRequest(`{"t":"findContacts","id":"c1","query":"${'q'.repeat(100)}"}`)?.t, 'findContacts', 'the longest query');
+  assert.equal(parsePhoneFrame('{"t":"findContacts","id":"c1","query":"mar"}'), undefined, 'the phone never sends findContacts');
 });

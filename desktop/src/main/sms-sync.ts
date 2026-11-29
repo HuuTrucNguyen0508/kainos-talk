@@ -3,11 +3,14 @@ import { mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { hostname, networkInterfaces } from 'node:os';
 import { announce } from './mdns.ts';
 import { createTransfers, isFileFrame, type FileOutcome, type TransferWire, type Transfers } from './file-transfer.ts';
+import { newMissedCalls } from './missed-calls.ts';
 import { join } from 'node:path';
 import { createServer, type TLSSocket } from 'node:tls';
 import {
   MAX_FRAME_BYTES,
   MAX_TEXT_CHARS,
+  MIN_SYNC_VERSION,
+  PC_CAPS,
   SYNC_PORT,
   SYNC_SERVICE,
   SYNC_VERSION,
@@ -16,7 +19,13 @@ import {
   isTailnetAddress,
   tailnetAddresses,
   pairingCode,
+  pairingCommit,
   parsePhoneFrame,
+  isBrowseOffset,
+  isRequestId,
+  isContactQuery,
+  type BrowseResult,
+  type ContactsResult,
   type CallEntry,
   type LiveCall,
   type PcFrame,
@@ -24,7 +33,7 @@ import {
   type SyncConversation,
   type SyncMessage,
 } from '../shared/sync-protocol.ts';
-import { isPhoneNumber, type CallAudio, type SmsState } from '../shared/sms.ts';
+import { LINK_LOST, NO_ANSWER, isPhoneNumber, mayHaveSent, type CallAudio, type PhoneBattery, type Returned, type SmsState } from '../shared/sms.ts';
 
 export interface SmsSyncOptions {
   /** Where the certificate and the paired phone are kept. */
@@ -35,6 +44,10 @@ export interface SmsSyncOptions {
   readonly onChange: () => void;
   /** A message arrived that the user has not seen. */
   readonly onIncoming: (conversation: SyncConversation, message: SyncMessage) => void;
+  /** A new recent missed call appeared in the phone's call log. */
+  readonly onMissedCall?: (entry: CallEntry) => void;
+  /** Missed calls already notified, kept by the caller so a restart of the sync doesn't repeat them. */
+  readonly notifiedMissed?: Set<string>;
   /** Whether call sound reaches this PC; kept outside, by the Bluetooth link. */
   readonly callAudio?: () => CallAudio | null;
   /** Where files from the phone go, asked as each one starts: the folder the user chose. */
@@ -43,7 +56,10 @@ export interface SmsSyncOptions {
   readonly onClip?: (text: string) => void;
   /** Text or a link was shared from the phone. */
   readonly onShareText?: (text: string) => void;
-  readonly onFileReceived?: (outcome: FileOutcome) => void;
+  readonly onFileReceived?: (outcome: FileOutcome, fetch?: string) => void;
+  readonly onFetchFailed?: (id: string, error: string) => void;
+  readonly onLinkLost?: () => void;
+  readonly onPhoneChanged?: () => void;
   /** A file sent with `sendFiles` reached the phone, or did not. */
   readonly onFileSent?: (outcome: FileOutcome) => void;
   /** A phone was paired, maybe in place of another: what the page holds of that one is stale. */
@@ -68,12 +84,31 @@ export interface SmsSync {
   hangUp(): boolean;
   /** Calls a number, or the one number of a text conversation, from the phone. */
   dial(to: { readonly number: string } | { readonly key: string }): boolean;
+  /** Rings the phone loudly; false when it can't ring (not connected, no `ring`) or a ring is on its way. */
+  ring(): boolean;
   /** Puts text on the phone's clipboard; false when no phone is connected or the text is empty or too long. */
   sendClip(text: string): boolean;
   /** Sends files to the phone's Downloads, one at a time; false when no phone is connected. */
   sendFiles(paths: readonly string[]): boolean;
   /** A picture from a message (JPEG bytes); fetched from the phone once, then cached. */
   image(id: string): Promise<Buffer | null>;
+  /**
+   * A page of a folder the phone shares, from `offset`; `ref` null lists the shared folders.
+   * Fails, without asking, when the phone can't browse (`canBrowse` in the state).
+   */
+  browse(ref: string | null, offset: number): Promise<BrowseResult>;
+  /** Asks the phone for a file; once it says yes, the file arrives like one shared from it. */
+  fetch(ref: string, id: string): Promise<{ readonly ok: boolean; readonly error: string | null }>;
+  /**
+   * The phone's contacts matching a name or number. Fails, without asking, when the phone can't
+   * search them (`canFindContacts` in the state). The answer is handed back and never kept.
+   */
+  findContacts(query: string): Promise<ContactsResult>;
+  /**
+   * Asks the connected phone for a pong now, and drops the link if none comes in the usual grace.
+   * For when the PC wakes: its timers stood still while it slept, so the next ping is far off.
+   */
+  probe(): void;
   /** Closes the server and every connection. */
   stop(): Promise<void>;
 }
@@ -85,17 +120,48 @@ interface PairedPhone {
   readonly fingerprint: string;
 }
 
+/**
+ * A phone asking to pair. `committed`: it sent `pair` with its commitment and got this PC's nonce;
+ * nothing shows yet. `shown`: its nonce matched the commitment, and both screens show the code.
+ */
+type Pairing = { readonly line: Line; readonly device: string; readonly phoneFingerprint: string; readonly timer: NodeJS.Timeout } & (
+  | { readonly phase: 'committed'; readonly commit: string; readonly pcNonce: string }
+  | { readonly phase: 'shown'; readonly code: string; pcAccepted: boolean; phoneConfirmed: boolean }
+);
+
 interface Tls {
   readonly key: string;
   readonly cert: string;
 }
 
 const PAIRING_TIMEOUT_MS = 120_000;
+/** A phone reveals its nonce as soon as it has this PC's: a pairing still committed after this ends. */
+const COMMITTED_TIMEOUT_MS = 10_000;
+/**
+ * After a pairing ends before its code showed, the next must wait this long. Each try tells a
+ * device in the middle whether this PC's code would match the one it holds on the phone, one
+ * chance in a million; unthrottled, it could try thousands a second.
+ */
+const PAIRING_COOLDOWN_MS = 2_000;
 /** The failures and pending map's key for a new text (not a conversation). */
 const NEW_TEXT = '\u0000new';
 /** The failures and pending map's key for a call action (answer, hang up, dial). */
 const CALL = '\u0000call';
+/** The failures and pending map's key for Ring phone. */
+const RING = '\u0000ring';
 const REPLY_TIMEOUT_MS = 30_000;
+/** Why a browse or fetch fails on a phone whose Kainos Talk can't share folders. */
+const CANNOT_BROWSE = 'update Kainos Talk on the phone to browse its files';
+/** Why a contacts search fails on a phone whose Kainos Talk can't search its contacts. */
+const CANNOT_FIND_CONTACTS = 'update Kainos Talk on the phone to search its contacts';
+/** How a contacts search ends when a newer one is sent: the phone answers only the newest. */
+const SUPERSEDED = 'replaced by a newer search';
+/** What a browse, fetch or contacts search is answered with. */
+type Answer = Extract<PhoneFrame, { t: 'browseResult' | 'replyResult' | 'contactsResult' }>;
+/** What each request the phone answers by its id is answered with. */
+const EXPECTS = { browse: 'browseResult', fetch: 'replyResult', findContacts: 'contactsResult' } as const satisfies Record<string, Answer['t']>;
+/** Why a text failed when the phone's thread shows it could not send it. */
+const NOT_SENT_ON_PHONE = 'the phone could not send it';
 const IMAGE_TIMEOUT_MS = 20_000;
 /** Bytes of pictures kept in memory; the oldest go first. */
 const IMAGE_CACHE_BYTES = 24 * 1024 * 1024;
@@ -163,6 +229,8 @@ class Line implements TransferWire {
         const frame = parsePhoneFrame(line);
         if (!frame) return socket.destroy();
         onFrame(frame, line);
+        // Refused or denied: the lines sent after that frame are not read.
+        if (socket.writableEnded || socket.destroyed) return;
       }
     });
   }
@@ -208,24 +276,35 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
 
   let listenError: string | undefined;
   let connection: Line | undefined;
+  /** Each phone link's ping, to send one out of turn. */
+  const pings = new WeakMap<Line, () => void>();
   /** The connected phone's files. */
   let transfers: Transfers | undefined;
   let connectedAt = 0;
-  let pairing:
-    | { line: Line; device: string; code: string; phoneFingerprint: string; pcAccepted: boolean; phoneConfirmed: boolean; timer: NodeJS.Timeout }
-    | undefined;
+  /** What the connected phone can do, from its hello. */
+  let phoneCaps: ReadonlySet<string> = new Set();
+  /** The connected phone's battery, once it sent one. */
+  let battery: PhoneBattery | null = null;
+  let pairing: Pairing | undefined;
+
+  function disconnectPhone(): void {
+    const oldConnection = connection;
+    const oldTransfers = transfers;
+    connection = undefined;
+    transfers = undefined;
+    oldTransfers?.close();
+    oldConnection?.socket.destroy();
+  }
 
   /** Pairing ends once the user confirmed the code on both screens. */
   function finishPairing(): void {
-    if (!pairing || !pairing.pcAccepted) return;
+    if (pairing?.phase !== 'shown' || !pairing.pcAccepted) return;
     // Waiting for the phone shows on the PC only after Connect; before it, nothing changes there.
     if (!pairing.phoneConfirmed) return changed();
     const { line, device, phoneFingerprint } = pairing;
     phone = { id: randomUUID(), name: device, fingerprint: phoneFingerprint };
     writeJson(phoneFile, phone);
-    connection?.socket.destroy();
-    connection = undefined;
-    transfers = undefined;
+    disconnectPhone();
     dropPhoneData();
     pairingOpenUntil = 0;
     options.onPaired?.();
@@ -240,41 +319,90 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
    */
   const hashes = new Map<string, string>();
   const seen = new Set<string>();
-  const replies = new Map<string, { key: string; timer: NodeJS.Timeout }>();
+  /** A text a request carried: for a reply, also the messages its conversation held before it. */
+  type Sent = { readonly text: string; readonly to?: string; readonly before?: ReadonlySet<string> };
+  const replies = new Map<string, { key: string; timer: NodeJS.Timeout; sent: Sent | undefined }>();
   const failures = new Map<string, string>();
+  /** The last text that failed under each key, until the next send there: the page puts it back. */
+  const returned = new Map<string, Returned & Sent>();
+  /** A returned text the phone showed it sent after all, by key: its id, for the page to take out. */
+  const sentAfterAll = new Map<string, string>();
+  /**
+   * What the phone's copy of a conversation says of a text sent there: a new bubble with it,
+   * sent or failed, or none yet (also while it is still sending).
+   */
+  function outcomeOnPhone(key: string, sent: Sent): 'sent' | 'failed' | undefined {
+    const bubbles = conversations.get(key)?.messages.filter((m) => m.outgoing && !sent.before?.has(m.id) && m.text.trim() === sent.text.trim() && m.status !== 'sending') ?? [];
+    // One that went out wins over one that failed: the text may have been sent again on the phone.
+    if (bubbles.some((m) => m.status !== 'failed')) return 'sent';
+    return bubbles.length > 0 ? 'failed' : undefined;
+  }
+  /** Files a request's failure, and the text it carried to go back in its box. */
+  function fail(key: string, why: string, id: string, sent: Sent | undefined): void {
+    // The link went before the answer, but the phone's thread may already tell.
+    if (sent?.before && mayHaveSent(why)) {
+      const outcome = outcomeOnPhone(key, sent);
+      if (outcome === 'sent') return;
+      if (outcome === 'failed') why = NOT_SENT_ON_PHONE;
+    }
+    failures.set(key, why);
+    if (sent) returned.set(key, { id, ...sent });
+  }
   let call: LiveCall | null = null;
   let callLog: readonly CallEntry[] = [];
+  /** Missed-call ids already notified since Kainos started (in memory only). */
+  const notifiedMissed = options.notifiedMissed ?? new Set<string>();
   /** Recent pictures, oldest first, so the cache can drop the oldest. */
   const images = new Map<string, Buffer>();
   let imageBytes = 0;
   const imageWaiters = new Map<string, ((picture: Buffer | null) => void)[]>();
+  /** Browses, fetches and contacts searches the phone has not answered, by request ID. A fetch has no reply deadline. */
+  const asked = new Map<string, { readonly expects: Answer['t']; readonly timer: NodeJS.Timeout | undefined; readonly settle: (answer: Answer | string) => void }>();
   /** While a phone is paired, another may ask to pair only until then (after Connect another phone). */
   let pairingOpenUntil = 0;
+  /** The paired phone's protocol version, when it last knocked with one this PC doesn't speak. */
+  let phoneVersion: number | undefined;
 
   /** Everything the paired phone sent, dropped when it is forgotten or another phone takes its place. */
   function dropPhoneData(): void {
     for (const pending of replies.values()) clearTimeout(pending.timer);
     replies.clear();
     failures.clear();
+    returned.clear();
+    sentAfterAll.clear();
+    phoneVersion = undefined;
     conversations.clear();
     hashes.clear();
     seen.clear();
     callLog = [];
+    notifiedMissed.clear();
     call = null;
     images.clear();
     imageBytes = 0;
     settleImageWaiters();
+    settleAsked();
+    options.onPhoneChanged?.();
   }
   /** The phone's connection is gone (or replaced): what waited on it fails, and asks again next time. */
   function connectionLost(): void {
     // Out of touch, the PC can't tell when the call ends; a stale ringing bar is worse than none.
     call = null;
+    battery = null;
     for (const [id, pending] of replies) {
       clearTimeout(pending.timer);
-      failures.set(pending.key, 'phone disconnected');
+      fail(pending.key, LINK_LOST, id, pending.sent);
       replies.delete(id);
     }
     settleImageWaiters();
+    settleAsked();
+    options.onLinkLost?.();
+  }
+  function settleAsked(): void {
+    for (const { timer, settle } of asked.values()) {
+      clearTimeout(timer);
+      settle(LINK_LOST);
+    }
+    asked.clear();
   }
   /** Requests for pictures that will not come now: on a new connection they are asked for again. */
   function settleImageWaiters(): void {
@@ -293,10 +421,29 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
   const sockets = new Set<TLSSocket>();
   let withdraw: (() => Promise<void>) | undefined;
 
+  /** Until then, a `pair` is refused: see PAIRING_COOLDOWN_MS. */
+  let pairingCooldownUntil = 0;
   function endPairing(): void {
     if (!pairing) return;
+    if (pairing.phase === 'committed') pairingCooldownUntil = Date.now() + PAIRING_COOLDOWN_MS;
     clearTimeout(pairing.timer);
     pairing = undefined;
+    changed();
+  }
+  function refusePairing(line: Line): void {
+    line.send({ t: 'pairRefused' });
+    line.socket.end();
+    if (pairing?.line === line) endPairing();
+  }
+  /** The phone's nonce: it must be the one it committed to before it learned this PC's. */
+  function revealNonce(line: Line, nonce: string): void {
+    if (pairing?.line !== line || pairing.phase !== 'committed') return refusePairing(line);
+    const { commit, pcNonce, device, phoneFingerprint, timer } = pairing;
+    if (!timingSafeEqual(Buffer.from(pairingCommit(nonce)), Buffer.from(commit))) return refusePairing(line);
+    const code = pairingCode(fingerprint, phoneFingerprint, nonce, pcNonce);
+    // The code shows now: the user gets the whole pairing time from here.
+    clearTimeout(timer);
+    pairing = { line, device, phoneFingerprint, timer: setTimeout(() => refusePairing(line), PAIRING_TIMEOUT_MS), phase: 'shown', code, pcAccepted: false, phoneConfirmed: false };
     changed();
   }
 
@@ -314,7 +461,23 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
         // Texts the phone sends again on connecting are old news; only new ones notify.
         if (!message.outgoing && message.timeMs >= connectedAt - 30_000) options.onIncoming(conversation, message);
       }
-      failures.delete(conversation.key);
+      const back = returned.get(conversation.key);
+      const failure = failures.get(conversation.key);
+      if (back && failure && mayHaveSent(failure)) {
+        // The phone may have sent it after all. A new bubble with it settles that: sent, the text
+        // is not put back (or is taken out of the box); failed, it is a plain failure. Without one,
+        // the warning stays: a retry could send it twice.
+        const outcome = outcomeOnPhone(conversation.key, back);
+        if (outcome === 'sent') {
+          failures.delete(conversation.key);
+          returned.delete(conversation.key);
+          sentAfterAll.set(conversation.key, back.id);
+        } else if (outcome === 'failed') {
+          failures.set(conversation.key, NOT_SENT_ON_PHONE);
+        }
+      } else {
+        failures.delete(conversation.key);
+      }
     } else if (frame.t === 'image') {
       const picture = frame.data ? Buffer.from(frame.data, 'base64') : null;
       if (picture) {
@@ -333,41 +496,95 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
     } else if (frame.t === 'call') {
       call = frame.call;
     } else if (frame.t === 'callLog') {
+      const previous = callLog;
       callLog = frame.calls;
+      for (const entry of newMissedCalls(previous, callLog, notifiedMissed, Date.now())) {
+        notifiedMissed.add(entry.id);
+        options.onMissedCall?.(entry);
+      }
+    } else if (frame.t === 'battery') {
+      battery = { level: frame.level, charging: frame.charging };
     } else if (frame.t === 'removed') {
       conversations.delete(frame.key);
       hashes.delete(frame.key);
-    } else if (frame.t === 'replyResult') {
+      failures.delete(frame.key);
+      returned.delete(frame.key);
+      sentAfterAll.delete(frame.key);
+    } else if (frame.t === 'fetchFailed') {
+      if (canBrowse()) {
+        const request = asked.get(frame.id);
+        if (request?.expects === 'replyResult') {
+          asked.delete(frame.id);
+          request.settle({ t: 'replyResult', id: frame.id, ok: false, error: frame.error });
+        }
+        options.onFetchFailed?.(frame.id, frame.error);
+      }
+      return;
+    } else if (frame.t === 'browseResult' || frame.t === 'replyResult' || frame.t === 'contactsResult') {
+      const request = asked.get(frame.id);
+      if (request?.expects === frame.t) {
+        asked.delete(frame.id);
+        clearTimeout(request.timer);
+        return request.settle(frame);
+      }
+      if (frame.t !== 'replyResult') return;
       const pending = replies.get(frame.id);
       if (!pending) return;
       clearTimeout(pending.timer);
       replies.delete(frame.id);
-      if (!frame.ok) failures.set(pending.key, frame.error ?? 'failed');
+      if (!frame.ok) fail(pending.key, frame.error ?? 'failed', frame.id, pending.sent);
     }
     changed();
   }
 
+  const pendingUnder = (key: string) => [...replies.values()].some((pending) => pending.key === key);
   /** One call action at a time: a second click before the phone answers is dropped. */
-  const callPending = () => [...replies.values()].some((pending) => pending.key === CALL);
+  const callPending = () => pendingUnder(CALL);
+  const canRing = () => connection !== undefined && phoneCaps.has('ring');
+  const canBrowse = () => connection !== undefined && phoneCaps.has('files');
+  const canFindContacts = () => connection !== undefined && phoneCaps.has('contacts');
+
+  /** Sends a frame the phone answers by its id, and resolves with the answer, or why none came. */
+  function ask(frame: Extract<PcFrame, { t: keyof typeof EXPECTS }>): Promise<Answer | string> {
+    const { id } = frame;
+    return new Promise((settle) => {
+      // A fetch is answered once the user allowed it on the phone, which may take a while.
+      const timer = frame.t !== 'fetch' ? setTimeout(() => {
+        asked.delete(id);
+        settle(NO_ANSWER);
+      }, REPLY_TIMEOUT_MS) : undefined;
+      asked.set(id, { expects: EXPECTS[frame.t], timer, settle });
+      connection!.send(frame);
+    });
+  }
 
   /**
    * Sends a frame the phone answers with a `replyResult`, and files its outcome under [key]: a
    * conversation, a new text or a call action. No answer in time counts as a failure.
    */
-  function request(key: string, frame: (id: string) => PcFrame): true {
+  function request(key: string, frame: (id: string) => PcFrame, sent?: Sent): true {
     const id = randomUUID();
     failures.delete(key);
+    returned.delete(key);
+    sentAfterAll.delete(key);
     replies.set(id, {
       key,
+      sent,
       timer: setTimeout(() => {
         replies.delete(id);
-        failures.set(key, 'no answer from the phone');
+        fail(key, NO_ANSWER, id, sent);
         changed();
       }, REPLY_TIMEOUT_MS),
     });
     connection!.send(frame(id));
     changed();
     return true;
+  }
+  /** A text that could not even leave: no phone is connected. */
+  function notSent(key: string, sent: Sent): false {
+    fail(key, 'phone not connected', randomUUID(), sent);
+    changed();
+    return false;
   }
 
   // Each phone proves itself with its own self-signed certificate, checked against the one it
@@ -392,16 +609,29 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
       lastHeard = Date.now();
       pongPending = false;
       clearTimeout(pongDue);
-      if (role === 'phone') return isFileFrame(frame) ? ownTransfers!.receive(frame) : receive(frame, text);
+      if (role === 'phone') {
+        if (connection !== line) return;
+        return isFileFrame(frame) ? ownTransfers?.receive(frame) : receive(frame, text);
+      }
       if (role === 'pairing') {
-        if (frame.t === 'pairConfirm' && pairing?.line === line) {
-          pairing.phoneConfirmed = true;
-          finishPairing();
-        }
-        return;
+        if (frame.t === 'pairNonce') return revealNonce(line, frame.nonce);
+        if (frame.t !== 'pairConfirm') return;
+        // Codes match before the phone revealed its nonce: no code was shown to match.
+        if (pairing?.line !== line || pairing.phase !== 'shown') return refusePairing(line);
+        pairing.phoneConfirmed = true;
+        return finishPairing();
       }
       clearTimeout(first);
-      if (frame.t === 'pair' && frame.v === SYNC_VERSION) {
+      // A nonce comes only after this PC answered a pair with its own.
+      if (frame.t === 'pairNonce') return refusePairing(line);
+      const supported = (frame.t === 'pair' || frame.t === 'hello') && frame.v >= MIN_SYNC_VERSION;
+      // The paired phone, back with a version this PC speaks (to pair again): no longer another version.
+      const pairedCert = phone !== undefined && timingSafeEqual(Buffer.from(phoneFingerprint), Buffer.from(phone.fingerprint));
+      if (supported && pairedCert && phoneVersion !== undefined) {
+        phoneVersion = undefined;
+        changed();
+      }
+      if (frame.t === 'pair' && frame.commit !== null) {
         // Pairing happens on the Wi-Fi, where the phone finds this PC. Over Tailscale only the
         // paired phone connects: other people's devices on a shared tailnet can't ask to pair.
         if (isTailnetAddress(socket.remoteAddress ?? '')) {
@@ -415,66 +645,63 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
           line.send({ t: 'denied', reason: 'paired' });
           return socket.end();
         }
-        if (pairing) {
-          line.send({ t: 'pairRefused' });
-          return socket.end();
-        }
+        if (pairing || Date.now() < pairingCooldownUntil) return refusePairing(line);
         role = 'pairing';
         const pcNonce = randomBytes(16).toString('base64');
-        const code = pairingCode(fingerprint, phoneFingerprint, frame.nonce, pcNonce);
         line.send({ t: 'pairCode', nonce: pcNonce });
-        pairing = {
-          line,
-          device: frame.device,
-          code,
-          phoneFingerprint,
-          pcAccepted: false,
-          phoneConfirmed: false,
-          timer: setTimeout(() => {
-            line.send({ t: 'pairRefused' });
-            socket.end();
-            endPairing();
-          }, PAIRING_TIMEOUT_MS),
-        };
-        changed();
+        // Nothing shows on this PC until the phone's nonce matches its commitment.
+        pairing = { line, device: frame.device, phoneFingerprint, timer: setTimeout(() => refusePairing(line), COMMITTED_TIMEOUT_MS), phase: 'committed', commit: frame.commit, pcNonce };
         return;
       }
-      if (frame.t === 'hello' && frame.v === SYNC_VERSION && phone && frame.deviceId === phone.id) {
+      if (frame.t === 'hello' && supported && phone && frame.deviceId === phone.id) {
         if (timingSafeEqual(Buffer.from(phoneFingerprint), Buffer.from(phone.fingerprint))) {
           role = 'phone';
           // A phone back on a new link before its old one closed: the old one's requests end now.
           if (connection) {
-            connection.socket.destroy();
+            disconnectPhone();
             connectionLost();
           }
           connection = line;
           connectedAt = Date.now();
+          phoneVersion = undefined;
+          phoneCaps = new Set(frame.caps);
+          battery = null;
           ownTransfers = transfers = createTransfers({
             wire: line,
             dir: options.downloads,
-            onReceived: (outcome) => options.onFileReceived?.(outcome),
+            onReceived: (outcome, fetch) => options.onFileReceived?.(outcome, fetch),
             onSent: (outcome) => options.onFileSent?.(outcome),
           });
           const held = Object.fromEntries([...conversations.keys()].map((key) => [key, hashes.get(key) ?? '']));
-          line.send({ t: 'welcome', name: hostname(), conversations: held, tailnet: tailnetAddresses(networkInterfaces()) });
+          line.send({ t: 'welcome', v: SYNC_VERSION, caps: PC_CAPS, name: hostname(), conversations: held, tailnet: tailnetAddresses(networkInterfaces()) });
           changed();
           return;
         }
       }
-      // A different protocol version is not a forgotten phone: the phone keeps trying, and
-      // reconnects once both apps are updated.
-      const wrongVersion = (frame.t === 'hello' || frame.t === 'pair') && frame.v !== SYNC_VERSION;
+      // An older protocol version is not a forgotten phone: the phone keeps trying, and
+      // reconnects once it is updated. A newer one talks down to this PC, so it is never refused.
+      const wrongVersion = (frame.t === 'hello' || frame.t === 'pair') && !supported;
+      // Said on this PC too, where the user is, but only for the paired phone (connecting, or
+      // pairing again after Forget on the phone): any device can knock.
+      if (wrongVersion && pairedCert && phoneVersion !== frame.v) {
+        phoneVersion = frame.v;
+        changed();
+      }
       line.send({ t: 'denied', reason: wrongVersion ? 'version' : frame.t === 'hello' ? 'unknown phone' : 'unsupported' });
       socket.end();
     });
-    const ping = setInterval(() => {
-      if (Date.now() - lastHeard > DEAD_AFTER_MS) return socket.destroy();
+    const sendPing = () => {
       if (role !== 'phone') return;
       line.send({ t: 'ping' });
       // A whole frame from the phone, the pong included, cancels this; so does a pause in the data
       // shorter than the grace, since a big picture on a slow link is a frame still arriving.
       pongPending = true;
       armPongGrace();
+    };
+    pings.set(line, sendPing);
+    const ping = setInterval(() => {
+      if (Date.now() - lastHeard > DEAD_AFTER_MS) return socket.destroy();
+      sendPing();
     }, PING_EVERY_MS);
     // Any data is a sign of life, not only a whole frame: a picture on a slow link can take longer
     // than DEAD_AFTER_MS to arrive.
@@ -523,25 +750,45 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
       return {
         name: hostname(),
         listening: listenError ? { ok: false, error: listenError } : { ok: true, port },
-        phone: phone ? { name: phone.name, connected: connection !== undefined } : null,
-        pairing: pairing ? { device: pairing.device, code: pairing.code, pcAccepted: pairing.pcAccepted, phoneConfirmed: pairing.phoneConfirmed } : null,
+        phone: phone
+          ? { name: phone.name, connected: connection !== undefined, battery: connection ? battery : null, canRing: canRing(), canBrowse: canBrowse(), canFindContacts: canFindContacts(), ...(phoneVersion !== undefined && !connection ? { otherVersion: 'older' as const } : {}) }
+          : null,
+        pairing: pairing?.phase === 'shown' ? { device: pairing.device, code: pairing.code, pcAccepted: pairing.pcAccepted, phoneConfirmed: pairing.phoneConfirmed } : null,
         conversations: [...conversations.values()].sort((a, b) => b.lastActivityMs - a.lastActivityMs),
         call,
         calls: callLog,
         callAction: { pending: callPending(), failure: failures.get(CALL) ?? null },
+        ringAction: { pending: pendingUnder(RING), failure: failures.get(RING) ?? null },
         callAudio: options.callAudio?.() ?? null,
-        sending: [...new Set([...replies.values()].map((pending) => pending.key))],
-        failures: Object.fromEntries([...failures].filter(([key]) => key !== NEW_TEXT && key !== CALL)),
-        newText: { sending: [...replies.values()].some((pending) => pending.key === NEW_TEXT), failure: failures.get(NEW_TEXT) ?? null },
+        sending: [...new Set([...replies.values()].map((pending) => pending.key).filter((key) => key !== RING))],
+        failures: Object.fromEntries([...failures].filter(([key]) => key !== NEW_TEXT && key !== CALL && key !== RING)),
+        returned: Object.fromEntries([...returned].filter(([key]) => key !== NEW_TEXT).map(([key, { id, text }]) => [key, { id, text }])),
+        sentAfterAll: Object.fromEntries(sentAfterAll),
+        newText: {
+          sending: [...replies.values()].some((pending) => pending.key === NEW_TEXT),
+          failure: failures.get(NEW_TEXT) ?? null,
+          returned: ((back) => (back ? { id: back.id, text: back.text, to: back.to ?? '' } : null))(returned.get(NEW_TEXT)),
+        },
       };
     },
+    probe() {
+      if (connection) pings.get(connection)?.();
+    },
     reply(key, text) {
-      if (!connection || !conversations.has(key)) return false;
-      return request(key, (id) => ({ t: 'reply', id, key, text }));
+      // Gone from the phone meanwhile: the page still hears back, so its Send is not left waiting.
+      if (!conversations.has(key)) {
+        changed();
+        return false;
+      }
+      // The link can drop between Send and here: the page cleared its box, so the text goes back.
+      if (!connection) return notSent(key, { text });
+      const before = new Set(conversations.get(key)!.messages.map((m) => m.id));
+      return request(key, (id) => ({ t: 'reply', id, key, text }), { text, before });
     },
     send(to, text) {
-      if (!connection || !isPhoneNumber(to) || !text.trim()) return false;
-      return request(NEW_TEXT, (id) => ({ t: 'send', id, to: to.trim(), text }));
+      if (!isPhoneNumber(to) || !text.trim()) return false;
+      if (!connection) return notSent(NEW_TEXT, { text, to: to.trim() });
+      return request(NEW_TEXT, (id) => ({ t: 'send', id, to: to.trim(), text }), { text, to: to.trim() });
     },
     answer() {
       if (!connection || call?.phase !== 'ringing' || callPending()) return false;
@@ -557,6 +804,9 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
       if (!connection || call || callPending()) return false;
       if ('key' in to) return conversations.has(to.key) && request(CALL, (id) => ({ t: 'dial', id, number: null, key: to.key }));
       return isPhoneNumber(to.number) && request(CALL, (id) => ({ t: 'dial', id, number: to.number.trim(), key: null }));
+    },
+    ring() {
+      return canRing() && !pendingUnder(RING) && request(RING, (id) => ({ t: 'ring', id }));
     },
     sendClip(text) {
       if (!connection || text.length === 0 || text.length > MAX_TEXT_CHARS) return false;
@@ -589,6 +839,40 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
         connection!.send({ t: 'getImage', id });
       });
     },
+    async browse(ref, offset) {
+      if (!canBrowse()) return { ok: false, error: connection ? CANNOT_BROWSE : 'phone not connected' };
+      if (!isBrowseOffset(offset)) return { ok: false, error: 'invalid page offset' };
+      const answer = await ask({ t: 'browse', id: randomUUID(), ref, offset });
+      if (typeof answer === 'string') return { ok: false, error: answer };
+      if (answer.t !== 'browseResult') return { ok: false, error: 'the phone answered something else' };
+      const { ok, error, path, parent, entries, total } = answer;
+      return ok ? { ok, path, parent, entries, total } : { ok, error: error ?? 'failed' };
+    },
+    async fetch(ref, id) {
+      if (!canBrowse()) return { ok: false, error: connection ? CANNOT_BROWSE : 'phone not connected' };
+      if (!isRequestId(id) || asked.has(id) || replies.has(id)) return { ok: false, error: 'invalid request id' };
+      const answer = await ask({ t: 'fetch', id, ref });
+      if (typeof answer === 'string') return { ok: false, error: answer };
+      if (answer.t !== 'replyResult') return { ok: false, error: 'the phone answered something else' };
+      return answer.ok ? { ok: true, error: null } : { ok: false, error: answer.error ?? 'failed' };
+    },
+    async findContacts(query) {
+      if (!canFindContacts()) return { ok: false, error: connection ? CANNOT_FIND_CONTACTS : 'phone not connected' };
+      const trimmed = typeof query === 'string' ? query.trim() : '';
+      if (!isContactQuery(trimmed)) return { ok: false, error: 'invalid search' };
+      // The phone answers only the newest search, so an older one ends now instead of at the
+      // reply timeout. Its answer, if one is already on the way, finds no request and is dropped.
+      for (const [id, request] of asked) {
+        if (request.expects !== 'contactsResult') continue;
+        asked.delete(id);
+        clearTimeout(request.timer);
+        request.settle(SUPERSEDED);
+      }
+      const answer = await ask({ t: 'findContacts', id: randomUUID(), query: trimmed });
+      if (typeof answer === 'string') return { ok: false, error: answer };
+      if (answer.t !== 'contactsResult') return { ok: false, error: 'the phone answered something else' };
+      return answer.ok ? { ok: true, contacts: answer.contacts } : { ok: false, error: answer.error ?? 'failed' };
+    },
     markRead(key) {
       const conversation = conversations.get(key);
       if (!conversation || conversation.unread === 0) return;
@@ -598,16 +882,14 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
       changed();
     },
     answerPairing(accept, code) {
-      if (!pairing || pairing.code !== code) return;
+      if (pairing?.phase !== 'shown' || pairing.code !== code) return;
       if (accept) {
         pairing.pcAccepted = true;
         return finishPairing();
       }
-      pairing.line.send({ t: 'pairRefused' });
-      pairing.line.socket.end();
       // Refusing a stranger closes Connect another phone too; the user can open it again.
       pairingOpenUntil = 0;
-      endPairing();
+      refusePairing(pairing.line);
     },
     allowPairing() {
       pairingOpenUntil = Date.now() + PAIRING_OPEN_MS;
@@ -615,8 +897,7 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
     forgetPhone() {
       phone = undefined;
       writeJson(phoneFile, null);
-      connection?.socket.destroy();
-      connection = undefined;
+      disconnectPhone();
       dropPhoneData();
       changed();
     },
@@ -626,6 +907,7 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
       void withdraw?.();
       if (pairing) clearTimeout(pairing.timer);
       for (const pending of replies.values()) clearTimeout(pending.timer);
+      settleAsked();
       for (const socket of sockets) socket.destroy();
       return new Promise((resolve) => server.close(() => resolve()));
     },

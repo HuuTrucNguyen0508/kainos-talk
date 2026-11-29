@@ -17,9 +17,12 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
 import app.kainos.talk.R
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.Closeable
@@ -64,11 +67,12 @@ internal sealed interface OutgoingText {
 internal sealed interface OutgoingFiles {
     data class Uris(val uris: List<Uri>) : OutgoingFiles
     data class Prepared(val files: List<OutgoingFile>) : OutgoingFiles
+    data class Fetch(val id: String, val open: suspend () -> FetchResult) : OutgoingFiles
 }
 
 /** Opens a shared Android content URI into an [OutgoingFile] with display name, size and MIME type. */
 fun interface OutgoingFileSource {
-    fun open(uri: Uri): OutgoingFile?
+    suspend fun open(uri: Uri): OutgoingFile?
 }
 
 /** Metadata of a file received from the PC after it has been saved. */
@@ -157,82 +161,102 @@ internal class TransferSession(
             when (request) {
                 is OutgoingFiles.Uris -> {
                     for (uri in request.uris) {
-                        val opened = withContext(Dispatchers.IO) { runCatching { outgoingFiles.open(uri) }.getOrNull() } ?: continue
-                        sendOneFile(opened)
+                        withContext(Dispatchers.IO) {
+                            val opened = runCatching { outgoingFiles.open(uri) }.getOrElse {
+                                if (it is CancellationException) throw it
+                                null
+                            }
+                            opened?.use { sendOneFile(it) }
+                        }
                     }
                 }
                 is OutgoingFiles.Prepared -> {
+                    val remaining = request.files.iterator()
                     try {
-                        for (file in request.files) sendOneFile(file)
+                        while (remaining.hasNext()) remaining.next().use { sendOneFile(it) }
                     } finally {
-                        request.files.forEach(OutgoingFile::close)
+                        remaining.forEach(OutgoingFile::close)
+                    }
+                }
+                is OutgoingFiles.Fetch -> withContext(Dispatchers.IO) {
+                    val result = runCatching { request.open() }.getOrElse {
+                        if (it is CancellationException) throw it
+                        FetchResult.Error("could not open file")
+                    }
+                    when (result) {
+                        is FetchResult.Error -> send(SyncProtocol.fetchFailed(request.id, result.message))
+                        is FetchResult.Ready -> result.file.use {
+                            ensureActive()
+                            sendOneFile(it, request.id)
+                        }
                     }
                 }
             }
         }
     }
 
-    private suspend fun sendOneFile(file: OutgoingFile) {
-        file.use {
-            if (file.size !in 0L..SyncProtocol.MAX_FILE_SIZE) return
-            val id = UUID.randomUUID().toString()
-            val done = CompletableDeferred<OutgoingOutcome>()
-            activeOutgoing = ActiveOutgoing(id, done)
-            try {
-                val safeName = SyncProtocol.safeFileName(file.name).take(SyncProtocol.MAX_FILE_NAME)
-                val safeMime = file.mime?.takeIf { it.isNotBlank() }?.take(SyncProtocol.MAX_MIME)
-                fun reportOutcome(outcome: OutgoingOutcome) {
-                    when (outcome) {
-                        is OutgoingOutcome.Failed -> onOutgoingFailure(safeName, outcome.error ?: "failed")
-                        OutgoingOutcome.Ok, OutgoingOutcome.Cancelled -> Unit
-                    }
+    private suspend fun sendOneFile(file: OutgoingFile, fetch: String? = null) {
+        if (file.size !in 0L..SyncProtocol.MAX_FILE_SIZE) {
+            if (fetch != null) send(SyncProtocol.fetchFailed(fetch, "file is too large"))
+            return
+        }
+        val id = UUID.randomUUID().toString()
+        val done = CompletableDeferred<OutgoingOutcome>()
+        activeOutgoing = ActiveOutgoing(id, done)
+        try {
+            val safeName = SyncProtocol.safeFileName(file.name).take(SyncProtocol.MAX_FILE_NAME)
+            val safeMime = file.mime?.takeIf { it.isNotBlank() }?.take(SyncProtocol.MAX_MIME)
+            fun reportOutcome(outcome: OutgoingOutcome) {
+                when (outcome) {
+                    is OutgoingOutcome.Failed -> onOutgoingFailure(safeName, outcome.error ?: "failed")
+                    OutgoingOutcome.Ok, OutgoingOutcome.Cancelled -> Unit
                 }
-                suspend fun finishIfCompleted(): Boolean {
-                    if (!done.isCompleted) return false
-                    reportOutcome(done.await())
-                    return true
-                }
-                send(SyncProtocol.fileOffer(id, safeName, file.size, safeMime))
-                val buffer = ByteArray(SyncProtocol.MAX_CHUNK_BYTES)
-                var sent = 0L
-                while (true) {
-                    if (finishIfCompleted()) return
-                    val count = try {
-                        withContext(Dispatchers.IO) { readChunk(file.stream, buffer) }
-                    } catch (_: IOException) {
-                        send(SyncProtocol.fileCancel(id))
-                        onOutgoingFailure(safeName, "could not read file")
-                        return
-                    }
-                    if (count == 0) break
-                    if (sent + count > file.size) {
-                        send(SyncProtocol.fileCancel(id))
-                        onOutgoingFailure(safeName, "file grew while sending")
-                        return
-                    }
-                    if (finishIfCompleted()) return
-                    send(SyncProtocol.fileChunk(id, buffer, count))
-                    sent += count
-                }
+            }
+            suspend fun finishIfCompleted(): Boolean {
+                if (!done.isCompleted) return false
+                reportOutcome(done.await())
+                return true
+            }
+            send(SyncProtocol.fileOffer(id, safeName, file.size, safeMime, fetch))
+            val buffer = ByteArray(SyncProtocol.MAX_CHUNK_BYTES)
+            var sent = 0L
+            while (true) {
                 if (finishIfCompleted()) return
-                if (sent != file.size) {
+                val count = try {
+                    withContext(Dispatchers.IO) { readChunk(file.stream, buffer) }
+                } catch (_: IOException) {
                     send(SyncProtocol.fileCancel(id))
-                    onOutgoingFailure(safeName, "file ended early")
+                    onOutgoingFailure(safeName, "could not read file")
                     return
                 }
-                send(SyncProtocol.fileEnd(id))
-                // Match the desktop's 60 s result timeout so a lost fileResult never stalls later files.
-                val outcome = withTimeoutOrNull(resultTimeoutMs) { done.await() }
-                if (outcome == null) {
-                    if (activeOutgoing?.id == id) activeOutgoing = null
+                if (count == 0) break
+                if (sent + count > file.size) {
                     send(SyncProtocol.fileCancel(id))
-                    onOutgoingFailure(safeName, "no answer from the computer")
-                } else {
-                    reportOutcome(outcome)
+                    onOutgoingFailure(safeName, "file grew while sending")
+                    return
                 }
-            } finally {
-                if (activeOutgoing?.id == id) activeOutgoing = null
+                if (finishIfCompleted()) return
+                send(SyncProtocol.fileChunk(id, buffer, count))
+                sent += count
             }
+            if (finishIfCompleted()) return
+            if (sent != file.size) {
+                send(SyncProtocol.fileCancel(id))
+                onOutgoingFailure(safeName, "file ended early")
+                return
+            }
+            send(SyncProtocol.fileEnd(id))
+            // Match the desktop's 60 s result timeout so a lost fileResult never stalls later files.
+            val outcome = withTimeoutOrNull(resultTimeoutMs) { done.await() }
+            if (outcome == null) {
+                if (activeOutgoing?.id == id) activeOutgoing = null
+                send(SyncProtocol.fileCancel(id))
+                onOutgoingFailure(safeName, "no answer from the computer")
+            } else {
+                reportOutcome(outcome)
+            }
+        } finally {
+            if (activeOutgoing?.id == id) activeOutgoing = null
         }
     }
 
@@ -366,7 +390,7 @@ class AndroidClipboard(private val context: Context) : ClipboardBridge {
 }
 
 class ContentResolverFileSource(private val context: Context) : OutgoingFileSource {
-    override fun open(uri: Uri): OutgoingFile? {
+    override suspend fun open(uri: Uri): OutgoingFile? {
         val resolver = context.contentResolver
         var displayName: String? = null
         var queriedSize: Long? = null
@@ -414,29 +438,32 @@ class ContentResolverFileSource(private val context: Context) : OutgoingFileSour
             runCatching { source.close() }
             return null
         }
-        val copied = try {
-            source.use { input ->
+        val copyContext = currentCoroutineContext()
+        var opened: OutgoingFile? = null
+        try {
+            val copied = source.use { input ->
                 temp.outputStream().use { out ->
                     val buf = ByteArray(65_536)
                     var total = 0L
                     while (true) {
+                        copyContext.ensureActive()
                         val n = input.read(buf)
                         if (n < 0) break
                         total += n
-                        if (total > SyncProtocol.MAX_FILE_SIZE) return@use -1L
+                        if (total > SyncProtocol.MAX_FILE_SIZE) return null
                         out.write(buf, 0, n)
                     }
                     total
                 }
             }
+            copyContext.ensureActive()
+            opened = OutgoingFile(name, copied, mime, temp.inputStream()) { temp.delete() }
+            return opened
         } catch (_: IOException) {
-            -1L
-        }
-        if (copied < 0L) {
-            temp.delete()
             return null
+        } finally {
+            if (opened == null) temp.delete()
         }
-        return OutgoingFile(name, copied, mime, temp.inputStream()) { temp.delete() }
     }
 }
 

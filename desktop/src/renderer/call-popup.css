@@ -1,7 +1,8 @@
 @import './tokens.css';
 
 /* The incoming-call window: who is calling, under the same pulsing lamp as the Texts page's call
-   bar, and two buttons. Decline sits left and Answer right, as on a phone. */
+   bar, and two buttons. Decline sits left and Answer right, as on a phone; Decline and text sits
+   under them, quieter, for a caller with a number. */
 * {
   box-sizing: border-box;
 }
@@ -100,6 +101,27 @@ svg {
   stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+.decline-text {
+  height: 36px;
+  margin-top: 8px;
+  padding: 0 16px;
+  border: 1px solid var(--outline);
+  border-radius: 18px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 700;
+}
+.decline-text:hover:not(:disabled) {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.decline-text:disabled {
+  opacity: 0.55;
+}
+[hidden] {
+  display: none;
 }
 .problem {
   min-height: 1.45em;

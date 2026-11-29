@@ -90,11 +90,13 @@ class SyncProtocolTest {
         assertEquals(PcFrame.Reply("r1", "sms|0|s:mum", "On my way"), SyncProtocol.parse("""{"t":"reply","id":"r1","key":"sms|0|s:mum","text":"On my way"}"""))
         assertEquals(PcFrame.Paired("d"), SyncProtocol.parse("""{"t":"paired","deviceId":"d"}"""))
         assertEquals(PcFrame.Ping, SyncProtocol.parse("""{"t":"ping"}"""))
-        assertNull("the phone no longer carries mail", SyncProtocol.parse("""{"t":"mailAction","id":"m1","key":"protonmail|0|h","action":"archive"}"""))
+        assertEquals("the phone no longer carries mail", PcFrame.Unknown("mailAction"), SyncProtocol.parse("""{"t":"mailAction","id":"m1","key":"protonmail|0|h","action":"archive"}"""))
         assertNull(SyncProtocol.parse("""{"t":"reply","id":"r1","key":"k"}"""))
         assertNull(SyncProtocol.parse("""{"t":"reply","id":5,"key":"k","text":"x"}"""))
         assertNull(SyncProtocol.parse("not json"))
-        assertNull(SyncProtocol.parse("""{"t":"format-disk"}"""))
+        assertEquals(PcFrame.Unknown("format-disk"), SyncProtocol.parse("""{"t":"format-disk"}"""))
+        assertNull(SyncProtocol.parse("""{"t":5}"""))
+        assertNull(SyncProtocol.parse("""{"x":1}"""))
     }
 
     @Test
@@ -193,7 +195,6 @@ class SyncProtocolTest {
 
     @Test
     fun transferFramesMatchTheVectorsExactly() {
-        assertEquals(6, SyncProtocol.VERSION)
         val cases = vectors.getJSONArray("transferFrames")
         assertTrue(cases.length() > 0)
         for (i in 0 until cases.length()) {
@@ -272,6 +273,317 @@ class SyncProtocolTest {
             val v = cases.getJSONObject(i)
             assertEquals("fileName vector $i", v.getString("saved"), SyncProtocol.safeFileName(v.getString("offered")))
         }
+    }
+
+    @Test
+    fun pairingCommitMatchesTheDesktop() {
+        val commits = vectors.getJSONArray("pairingCommit")
+        assertTrue(commits.length() > 0)
+        for (i in 0 until commits.length()) {
+            val v = commits.getJSONObject(i)
+            assertEquals(v.getString("nonce"), v.getString("commit"), SyncProtocol.commit(v.getString("nonce")))
+        }
+    }
+
+    @Test
+    fun protocol7FramesMatchTheVectorsExactly() {
+        assertEquals(7, SyncProtocol.MIN_VERSION)
+        assertEquals(7, SyncProtocol.VERSION)
+        assertEquals(listOf("battery", "ring", "files", "contacts"), SyncProtocol.PHONE_CAPS)
+        val cases = vectors.getJSONArray("protocol7Frames")
+        assertTrue(cases.length() > 0)
+        for (i in 0 until cases.length()) {
+            val v = cases.getJSONObject(i)
+            val from = v.getString("from")
+            val frame = v.getString("frame")
+            val p = v.getJSONObject("parsed")
+            val type = p.getString("t")
+            when (from) {
+                "phone" -> {
+                    val built = when (type) {
+                        "pair" -> SyncProtocol.pair(p.getString("device"), p.getString("commit"))
+                        "pairNonce" -> SyncProtocol.pairNonce(p.getString("nonce"))
+                        "hello" -> {
+                            val caps = p.getJSONArray("caps")
+                            val capList = (0 until caps.length()).map { caps.getString(it) }
+                            SyncProtocol.hello(p.getString("deviceId"), capList)
+                        }
+                        "battery" -> SyncProtocol.battery(p.getInt("level"), p.getBoolean("charging"))
+                        else -> error("unexpected phone vector type: $type")
+                    }
+                    assertEquals("vector $i ($type) built frame", frame, built)
+                    assertNull("phone-only frame $type must not parse from PC", SyncProtocol.parse(frame))
+                }
+                "pc" -> {
+                    val expected: PcFrame = when (type) {
+                        "ring" -> PcFrame.Ring(p.getString("id"))
+                        else -> error("unexpected pc vector type: $type")
+                    }
+                    assertEquals("vector $i ($type) parsed frame", expected, SyncProtocol.parse(frame))
+                }
+                else -> error("unexpected vector direction: $from")
+            }
+        }
+        assertEquals(
+            """{"t":"hello","v":7,"deviceId":"5f1c2a","caps":["battery","ring","files","contacts"]}""",
+            SyncProtocol.hello("5f1c2a"),
+        )
+    }
+
+    @Test
+    fun invalidProtocol7FramesAreRejected() {
+        val invalid = vectors.getJSONArray("invalidProtocol7Frames")
+        assertTrue(invalid.length() > 0)
+        for (i in 0 until invalid.length()) {
+            val frame = invalid.getString(i)
+            assertNull("invalid protocol 7 vector $i should be rejected", SyncProtocol.parse(frame))
+        }
+        assertNull(SyncProtocol.parse("""{"t":"ring","id":""}"""))
+        assertNull(SyncProtocol.parse("""{"t":"ring","id":42}"""))
+        assertNull(SyncProtocol.parse("""{"t":"ring","id":"${"a".repeat(101)}"}"""))
+    }
+
+    @Test
+    fun filesFramesMatchTheVectorsExactly() {
+        val cases = vectors.getJSONArray("filesFrames")
+        assertTrue(cases.length() > 0)
+        for (i in 0 until cases.length()) {
+            val v = cases.getJSONObject(i)
+            val from = v.getString("from")
+            val frame = v.getString("frame")
+            val p = v.getJSONObject("parsed")
+            val type = p.getString("t")
+            when (from) {
+                "phone" -> {
+                    val built = when (type) {
+                        "browseResult" -> {
+                            val pathArray = p.getJSONArray("path")
+                            val entriesArray = p.getJSONArray("entries")
+                            val result = BrowseResult(
+                                ok = p.getBoolean("ok"),
+                                error = p.optString("error").takeUnless { p.isNull("error") },
+                                path = (0 until pathArray.length()).map { pathArray.getString(it) },
+                                parent = p.optString("parent").takeUnless { p.isNull("parent") },
+                                entries = (0 until entriesArray.length()).map { j ->
+                                    val e = entriesArray.getJSONObject(j)
+                                    BrowseEntry(
+                                        ref = e.getString("ref"),
+                                        name = e.getString("name"),
+                                        dir = e.getBoolean("dir"),
+                                        size = if (e.isNull("size")) null else e.getLong("size"),
+                                        mtimeMs = if (e.isNull("mtimeMs")) null else e.getLong("mtimeMs"),
+                                        mime = e.optString("mime").takeUnless { e.isNull("mime") },
+                                    )
+                                },
+                                total = p.getInt("total"),
+                            )
+                            SyncProtocol.browseResult(p.getString("id"), result)
+                        }
+                        "fileOffer" -> SyncProtocol.fileOffer(
+                            p.getString("id"), p.getString("name"), p.getLong("size"),
+                            p.getString("mime"), p.getString("fetch"),
+                        )
+                        "fetchFailed" -> SyncProtocol.fetchFailed(p.getString("id"), p.getString("error"))
+                        else -> error("unexpected phone files vector type: $type")
+                    }
+                    assertEquals("files vector $i ($type) built frame", frame, built)
+                    if (type == "fileOffer") {
+                        assertEquals(
+                            PcFrame.FileOffer(p.getString("id"), p.getString("name"), p.getLong("size"), p.getString("mime"), p.getString("fetch")),
+                            SyncProtocol.parse(frame),
+                        )
+                    } else {
+                        assertNull("phone-only frame $type must not parse from PC", SyncProtocol.parse(frame))
+                    }
+                }
+                "pc" -> {
+                    val expected: PcFrame = when (type) {
+                        "browse" -> PcFrame.Browse(
+                            id = p.getString("id"),
+                            ref = p.optString("ref").takeUnless { p.isNull("ref") },
+                            offset = p.getInt("offset"),
+                        )
+                        "fetch" -> PcFrame.Fetch(
+                            id = p.getString("id"),
+                            ref = p.getString("ref"),
+                        )
+                        else -> error("unexpected pc files vector type: $type")
+                    }
+                    assertEquals("files vector $i ($type) parsed frame", expected, SyncProtocol.parse(frame))
+                }
+                else -> error("unexpected vector direction: $from")
+            }
+        }
+    }
+
+    @Test
+    fun browseResultNullsOutOfRangeMetadata() {
+        val entry = BrowseEntry("r1:file", "file", false, Long.MAX_VALUE, Long.MAX_VALUE, null)
+        val result = BrowseResult(ok = true, entries = listOf(entry, entry.copy(size = -1, mtimeMs = -1)), total = 2)
+        val entries = JSONObject(SyncProtocol.browseResult("b1", result)).getJSONArray("entries")
+        for (i in 0 until entries.length()) {
+            assertTrue(entries.getJSONObject(i).isNull("size"))
+            assertTrue(entries.getJSONObject(i).isNull("mtimeMs"))
+        }
+    }
+
+    @Test
+    fun invalidFilesFramesAreRejected() {
+        val invalid = vectors.getJSONArray("invalidFilesFrames")
+        assertTrue(invalid.length() > 0)
+        for (i in 0 until invalid.length()) {
+            val frame = invalid.getString(i)
+            assertNull("invalid files vector $i should be rejected", SyncProtocol.parse(frame))
+        }
+        assertNull(SyncProtocol.parse("""{"t":"browse","id":"","ref":null,"offset":0}"""))
+        assertNull(SyncProtocol.parse("""{"t":"browse","id":"b1","offset":0}"""))
+        assertNull(SyncProtocol.parse("""{"t":"browse","id":"b1","ref":"${"a".repeat(1001)}","offset":0}"""))
+        assertNull(SyncProtocol.parse("""{"t":"fetch","id":"","ref":"r1:doc"}"""))
+        assertNull(SyncProtocol.parse("""{"t":"fetch","id":"g1","ref":""}"""))
+        assertNull(SyncProtocol.parse("""{"t":"fetch","id":"g1","ref":"${"a".repeat(1001)}"}"""))
+    }
+
+    @Test
+    fun contactsFramesMatchTheVectorsExactly() {
+        val cases = vectors.getJSONArray("contactsFrames")
+        assertTrue(cases.length() > 0)
+        for (i in 0 until cases.length()) {
+            val v = cases.getJSONObject(i)
+            val from = v.getString("from")
+            val frame = v.getString("frame")
+            val p = v.getJSONObject("parsed")
+            val type = p.getString("t")
+            when (from) {
+                "phone" -> {
+                    val built = when (type) {
+                        "contactsResult" -> {
+                            val contactsArray = p.getJSONArray("contacts")
+                            val result = ContactsResult(
+                                ok = p.getBoolean("ok"),
+                                error = p.optString("error").takeUnless { p.isNull("error") },
+                                contacts = (0 until contactsArray.length()).map { j ->
+                                    val c = contactsArray.getJSONObject(j)
+                                    val numbersArray = c.getJSONArray("numbers")
+                                    ContactEntry(
+                                        name = c.getString("name"),
+                                        numbers = (0 until numbersArray.length()).map { k ->
+                                            val n = numbersArray.getJSONObject(k)
+                                            ContactNumber(
+                                                number = n.getString("number"),
+                                                label = n.optString("label").takeUnless { n.isNull("label") },
+                                            )
+                                        },
+                                    )
+                                },
+                            )
+                            SyncProtocol.contactsResult(p.getString("id"), result)
+                        }
+                        else -> error("unexpected phone contacts vector type: $type")
+                    }
+                    assertEquals("contacts vector $i ($type) built frame", frame, built)
+                    assertNull("phone-only frame $type must not parse from PC", SyncProtocol.parse(frame))
+                }
+                "pc" -> {
+                    val expected: PcFrame = when (type) {
+                        "findContacts" -> PcFrame.FindContacts(
+                            id = p.getString("id"),
+                            query = p.getString("query"),
+                        )
+                        else -> error("unexpected pc contacts vector type: $type")
+                    }
+                    assertEquals("contacts vector $i ($type) parsed frame", expected, SyncProtocol.parse(frame))
+                }
+                else -> error("unexpected vector direction: $from")
+            }
+        }
+    }
+
+    @Test
+    fun invalidContactsFramesAreRejected() {
+        val invalid = vectors.getJSONArray("invalidContactsFrames")
+        assertTrue(invalid.length() > 0)
+        for (i in 0 until invalid.length()) {
+            val frame = invalid.getString(i)
+            assertNull("invalid contacts vector $i should be rejected", SyncProtocol.parse(frame))
+        }
+        assertNull(SyncProtocol.parse("""{"t":"findContacts","id":"c1","query":"\u00a0\t "}"""))
+    }
+
+    @Test
+    fun contactsResultClampsLimitsAndDropsMalformedEntries() {
+        val tooManyNumbers = (1..15).map { ContactNumber("06 00 00 00 ${it.toString().padStart(2, '0')}", "") }
+        val overlong = "+3361234567" + " ".repeat(29) + "8"
+        val exactFit = "+3361234567" + " ".repeat(28) + "8"
+        val dirtyContacts = listOf(
+            ContactEntry("", listOf(ContactNumber("123", null))),
+            ContactEntry("No numbers", emptyList()),
+            ContactEntry("Only empty number", listOf(ContactNumber("", "Mobile"))),
+            ContactEntry("Only overlong number", listOf(ContactNumber(overlong, "Mobile"))),
+            ContactEntry(
+                "n".repeat(250),
+                listOf(ContactNumber(overlong, "Mobile"), ContactNumber(exactFit, "l".repeat(55))),
+            ),
+            ContactEntry("Many numbers", tooManyNumbers),
+        ) + (1..25).map { ContactEntry("Person $it", listOf(ContactNumber("06000000$it", "Mobile"))) }
+
+        val okFrame = JSONObject(SyncProtocol.contactsResult("c1", ContactsResult(ok = true, error = "ignored", contacts = dirtyContacts)))
+        assertTrue(okFrame.getBoolean("ok"))
+        assertTrue(okFrame.isNull("error"))
+        val contacts = okFrame.getJSONArray("contacts")
+        assertEquals(SyncProtocol.MAX_CONTACTS, contacts.length())
+        val clamped = contacts.getJSONObject(0)
+        assertEquals(SyncProtocol.MAX_CONTACT_NAME, clamped.getString("name").length)
+        val clampedNumbers = clamped.getJSONArray("numbers")
+        assertEquals(1, clampedNumbers.length())
+        val clampedNum = clampedNumbers.getJSONObject(0)
+        assertEquals(exactFit, clampedNum.getString("number"))
+        assertEquals(SyncProtocol.MAX_CONTACT_LABEL, clampedNum.getString("label").length)
+        val cappedNumbers = contacts.getJSONObject(1).getJSONArray("numbers")
+        assertEquals(SyncProtocol.MAX_CONTACT_NUMBERS, cappedNumbers.length())
+        assertTrue(cappedNumbers.getJSONObject(0).isNull("label"))
+
+        val errFrame = JSONObject(SyncProtocol.contactsResult("c2", ContactsResult(ok = false, error = "e".repeat(250), contacts = dirtyContacts)))
+        assertEquals(false, errFrame.getBoolean("ok"))
+        assertEquals(SyncProtocol.MAX_CONTACTS_ERROR, errFrame.getString("error").length)
+        assertEquals(0, errFrame.getJSONArray("contacts").length())
+
+        val fallbackErr = JSONObject(SyncProtocol.contactsResult("c3", ContactsResult(ok = false, error = "")))
+        assertEquals("failed", fallbackErr.getString("error"))
+    }
+
+    @Test
+    fun unknownFramesAreIgnored() {
+        val unknown = vectors.getJSONArray("unknownFrames")
+        assertTrue(unknown.length() > 0)
+        for (i in 0 until unknown.length()) {
+            val frame = unknown.getString(i)
+            assertEquals(PcFrame.Unknown(JSONObject(frame).getString("t")), SyncProtocol.parse(frame))
+        }
+    }
+
+    @Test
+    fun aWelcomeParsesVersionAndCapabilities() {
+        assertEquals(
+            PcFrame.Welcome("PC", v = 6, caps = emptySet()),
+            SyncProtocol.parse("""{"t":"welcome","name":"PC"}"""),
+        )
+        assertEquals(
+            PcFrame.Welcome("PC", v = 7, caps = setOf("battery", "ring")),
+            SyncProtocol.parse("""{"t":"welcome","name":"PC","v":7,"caps":["battery","ring"]}"""),
+        )
+        assertEquals(
+            PcFrame.Welcome("PC", v = 9, caps = setOf("battery", "future")),
+            SyncProtocol.parse("""{"t":"welcome","name":"PC","v":9,"caps":["battery","future"]}"""),
+        )
+        assertNull(SyncProtocol.parse("""{"t":"welcome","name":"PC","v":"7"}"""))
+        assertNull(SyncProtocol.parse("""{"t":"welcome","name":"PC","v":7.5}"""))
+        assertNull(SyncProtocol.parse("""{"t":"welcome","name":"PC","v":0}"""))
+        assertNull(SyncProtocol.parse("""{"t":"welcome","name":"PC","v":7,"caps":"battery"}"""))
+        assertNull(SyncProtocol.parse("""{"t":"welcome","name":"PC","v":7,"caps":[1]}"""))
+        assertNull(SyncProtocol.parse("""{"t":"welcome","name":"PC","v":7,"caps":[""]}"""))
+        assertNull(SyncProtocol.parse("""{"t":"welcome","name":"PC","v":7,"caps":["${"a".repeat(41)}"]}"""))
+        val tooManyCaps = (1..21).joinToString(",") { "\"c$it\"" }
+        assertNull(SyncProtocol.parse("""{"t":"welcome","name":"PC","v":7,"caps":[$tooManyCaps]}"""))
     }
 
     /** org.json on the JVM does not keep key order, so frames compare as JSON values. */

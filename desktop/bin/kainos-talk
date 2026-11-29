@@ -2,6 +2,12 @@
 # Starts Kainos Talk from this checkout: rebuilds first when the source is newer than the
 # build, then runs Electron. The app's launcher entry (scripts/install-launcher.ts) runs this.
 set -e
+# Electron runs on Wayland only when XDG_SESSION_TYPE says so, and the systemd user session that
+# starts Kainos at login lacks it: under X11 its dialogs (Sign out, file pickers) open in a corner
+# of the screen, behind the window.
+if [ -n "$WAYLAND_DISPLAY" ] && [ -z "$XDG_SESSION_TYPE" ]; then
+  export XDG_SESSION_TYPE=wayland
+fi
 here=$(dirname "$(readlink -f "$0")")
 desktop=$(dirname "$here")
 cd "$desktop"

@@ -8,6 +8,8 @@ export interface CallPopupOptions {
   readonly background: () => string;
   readonly answer: () => void;
   readonly decline: () => void;
+  /** Decline and text…: declines this call, and opens Texts to write to the caller once the phone did. */
+  readonly declineAndText: (callId: string) => void;
   /** The window's page, so main can theme it while it is open. */
   readonly onOpen: (contents: WebContents) => void;
   readonly onClose: () => void;
@@ -22,8 +24,9 @@ const callerOf = (state: CallPopupState) => state.call.name ?? state.call.number
 
 /**
  * The incoming-call window: a small window in the middle of the screen while the phone rings,
- * over whatever is open, with Answer and Decline. It closes once the call stops ringing. Closed
- * by hand, it stays closed for that call; the Texts page still has the call.
+ * over whatever is open, with Answer, Decline and, for a caller with a number, Decline and text.
+ * It closes once the call stops ringing. Closed by hand, it stays closed for that call; the Texts
+ * page still has the call.
  */
 export function createCallPopup(options: CallPopupOptions): CallPopup {
   let popup: BrowserWindow | undefined;
@@ -39,11 +42,14 @@ export function createCallPopup(options: CallPopupOptions): CallPopup {
   ipcMain.on(CallPopupChannel.decline, (event) => {
     if (fromPopup(event)) options.decline();
   });
+  ipcMain.on(CallPopupChannel.declineAndText, (event) => {
+    if (fromPopup(event) && current?.textable) options.declineAndText(current.call.id);
+  });
 
   function open(): BrowserWindow {
     const created = new BrowserWindow({
       width: 400,
-      height: 260,
+      height: 300,
       center: true,
       resizable: false,
       minimizable: false,

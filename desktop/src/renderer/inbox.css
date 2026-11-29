@@ -256,7 +256,7 @@ ol {
 .quiet {
   height: 32px;
   padding: 0 12px;
-  border: 1.5px solid var(--rail-edge);
+  border: 1.5px solid var(--outline);
   border-radius: 9px;
   background: none;
   color: var(--ink);
@@ -763,6 +763,87 @@ ol {
 .input.tall {
   min-height: 120px;
   resize: vertical;
+}
+
+/* A number field that also takes a name: the phone's matches open under it. */
+.label-row {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-top: 6px;
+}
+.new-form .label-row label {
+  margin-top: 0;
+}
+/* Whose number was picked, until the number is edited. */
+.picked {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-size: 14px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.picker {
+  position: relative;
+}
+.picks {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 4px);
+  right: 0;
+  left: 0;
+  max-height: min(320px, 48vh);
+  margin: 0;
+  padding: 4px 0;
+  overflow-y: auto;
+  border: 1px solid var(--rail-edge);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+  list-style: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rail-edge) transparent;
+}
+.pick {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 12px;
+  align-items: baseline;
+  padding: 9px 16px;
+  cursor: pointer;
+}
+.pick:hover {
+  background: color-mix(in srgb, var(--surface) 50%, var(--rail));
+}
+.pick[aria-selected='true'] {
+  background: var(--raised);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.pick-name {
+  overflow: hidden;
+  font-weight: 700;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.pick-label {
+  max-width: 14ch;
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-size: 13px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.pick-number {
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.field-hint {
+  color: var(--ink-soft);
+  font-size: 13px;
 }
 .new-form footer {
   display: flex;

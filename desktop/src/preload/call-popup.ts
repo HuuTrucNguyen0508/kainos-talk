@@ -8,6 +8,7 @@ const api: CallPopupApi = {
   onState: (listener) => ipcRenderer.on(CallPopupChannel.state, (_event, state: CallPopupState) => listener(state)),
   answer: () => ipcRenderer.send(CallPopupChannel.answer),
   decline: () => ipcRenderer.send(CallPopupChannel.decline),
+  declineAndText: () => ipcRenderer.send(CallPopupChannel.declineAndText),
 };
 
 contextBridge.exposeInMainWorld('kainosRinging', api);

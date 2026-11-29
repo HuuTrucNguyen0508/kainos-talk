@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.widget.Toast
 import app.kainos.talk.sync.ContentResolverFileSource
 import app.kainos.talk.sync.OutboxResult
+import app.kainos.talk.sync.OutgoingFile
 import app.kainos.talk.talkGraph
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -122,15 +123,25 @@ class ShareActivity : Activity() {
                 // Open shared content streams before finishing so temporary URI grants stay valid.
                 scope.launch {
                     val source = ContentResolverFileSource(this@ShareActivity)
-                    val opened = withContext(Dispatchers.IO) {
-                        val ownAuthorities = ownProviderAuthorities(this@ShareActivity)
-                        payload.uris.filter { canOpenSharedUri(it, ownAuthorities) }.mapNotNull(source::open)
-                    }
-                    val unreadable = payload.uris.size - opened.size
-                    if (opened.isEmpty()) {
-                        toast(if (unreadable == 1) "Could not read shared file" else "Could not read $unreadable shared files")
-                    } else {
-                        shareResultMessage(payload, sync.sharePreparedFiles(opened), unreadable)?.let(::toast)
+                    val opened = mutableListOf<OutgoingFile>()
+                    var handedOff = false
+                    try {
+                        withContext(Dispatchers.IO) {
+                            val ownAuthorities = ownProviderAuthorities(this@ShareActivity)
+                            for (uri in payload.uris) {
+                                if (canOpenSharedUri(uri, ownAuthorities)) source.open(uri)?.let(opened::add)
+                            }
+                        }
+                        val unreadable = payload.uris.size - opened.size
+                        if (opened.isEmpty()) {
+                            toast(if (unreadable == 1) "Could not read shared file" else "Could not read $unreadable shared files")
+                        } else {
+                            val result = sync.sharePreparedFiles(opened)
+                            handedOff = true
+                            shareResultMessage(payload, result, unreadable)?.let(::toast)
+                        }
+                    } finally {
+                        if (!handedOff) opened.forEach(OutgoingFile::close)
                     }
                     finish()
                 }

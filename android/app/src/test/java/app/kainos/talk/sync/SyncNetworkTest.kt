@@ -67,7 +67,7 @@ class SyncNetworkTest {
     private class WelcomingPc(
         identity: Pkcs12Identity,
         private val abort: Boolean = false,
-        @Volatile var welcome: String = "{\"t\":\"welcome\",\"name\":\"PC\"}",
+        @Volatile var welcome: String = "{\"t\":\"welcome\",\"name\":\"PC\",\"v\":7}",
     ) : AutoCloseable {
         private val tls = javax.net.ssl.SSLContext.getInstance("TLSv1.3").apply { init(identity.keyManagers(), null, null) }.socketFactory
         private val server = java.net.ServerSocket(0)
@@ -107,7 +107,7 @@ class SyncNetworkTest {
     @Test fun thePcsTailscaleAddressesAreKeptFromItsWelcome() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val identity = Pkcs12Identity(javaClass.classLoader!!.getResourceAsStream("sync/impostor.p12")!!, "kainos-test")
-        val pc = WelcomingPc(identity, welcome = """{"t":"welcome","name":"PC","tailnet":["100.101.102.103","8.8.8.8","fd7a:115c:a1e0::1234"]}""")
+        val pc = WelcomingPc(identity, welcome = """{"t":"welcome","name":"PC","v":7,"tailnet":["100.101.102.103","8.8.8.8","fd7a:115c:a1e0::1234"]}""")
         SyncSettings(context).save(PairedPc("127.0.0.1", identity.fingerprint, "test", "PC"))
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val client = SyncClient(context, FakeTalkHub(), FakeSmsStore(), scope,
@@ -120,11 +120,40 @@ class SyncNetworkTest {
             assertEquals(listOf("100.101.102.103", "fd7a:115c:a1e0::1234"), kept.tailnet)
             assertEquals("the Wi-Fi address stays the first to try", "127.0.0.1", kept.host)
             // A welcome without them (Tailscale down on the PC for now) keeps the ones known.
-            pc.welcome = """{"t":"welcome","name":"PC"}"""
+            pc.welcome = """{"t":"welcome","name":"PC","v":7}"""
             pc.next()
             pc.next()
             assertEquals(kept.tailnet, SyncSettings(context).load()!!.tailnet)
         } finally { scope.cancel(); pc.close(); SyncSettings(context).clear() }
+        Unit
+    }
+
+    @Test fun aWelcomeBelowProtocol7ReportsMismatchAndNewerVersionsConnect() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val pcIdentity = Pkcs12Identity(javaClass.classLoader!!.getResourceAsStream("sync/impostor.p12")!!, "kainos-test")
+        val phoneIdentity = Pkcs12Identity(javaClass.classLoader!!.getResourceAsStream("sync/phone.p12")!!, "kainos-test")
+        val pc = WelcomingPc(pcIdentity, welcome = """{"t":"welcome","name":"PC"}""")
+        SyncSettings(context).save(PairedPc("127.0.0.1", pcIdentity.fingerprint, "test", "PC"))
+        val mismatchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val connectScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val oldClient = SyncClient(context, FakeTalkHub(), FakeSmsStore(), mismatchScope, phoneIdentity, port = pc.port, lanAvailable = MutableStateFlow(true))
+            oldClient.start()
+            withTimeout(5000) { oldClient.status.first { it is SyncStatus.Mismatch } }
+            assertEquals(SyncStatus.Mismatch("PC"), oldClient.status.value)
+            mismatchScope.cancel()
+
+            pc.welcome = """{"t":"welcome","name":"PC","v":8,"caps":["battery","ring"]}"""
+            val newClient = SyncClient(context, FakeTalkHub(), FakeSmsStore(), connectScope, phoneIdentity, port = pc.port, lanAvailable = MutableStateFlow(true))
+            newClient.start()
+            withTimeout(5000) { newClient.status.first { it is SyncStatus.Connected } }
+            assertEquals(SyncStatus.Connected("PC", viaTailnet = false), newClient.status.value)
+        } finally {
+            mismatchScope.cancel()
+            connectScope.cancel()
+            pc.close()
+            SyncSettings(context).clear()
+        }
         Unit
     }
 

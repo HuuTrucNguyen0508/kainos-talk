@@ -104,7 +104,7 @@ class SyncTransferTest {
                             val conn = FakePcConnection(raw, socket)
                             val hello = conn.nextFrame { it.getString("t") == "hello" }
                             assertEquals(SyncProtocol.VERSION, hello.getInt("v"))
-                            conn.send("""{"t":"welcome","name":"Test PC"}""")
+                            conn.send("""{"t":"welcome","name":"Test PC","v":7}""")
                             connections.put(conn)
                         }
                     }.apply { isDaemon = true }.start()

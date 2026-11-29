@@ -1,5 +1,6 @@
 import { dropIndex, makeRoom } from '../shared/dock-order.ts';
 import { DOCK_FLOAT, type DockFrame, type DockSize, type KainosApi, type ServiceSnapshot, type Snapshot } from '../shared/ipc.ts';
+import type { PhoneBattery } from '../shared/sms.ts';
 import { unreadLabel } from '../shared/unread.ts';
 import { describe } from './describe.ts';
 import './styles.css';
@@ -18,7 +19,12 @@ const ICON = {
   // A crescent moon: the service hibernates.
   moon: ['M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z'],
   linkOff: ['M3.5 9.5a12.5 12.5 0 0 1 17 0', 'M7 13.2a7.5 7.5 0 0 1 10 0', 'M12 17.4v.2', 'M4.5 3.5l15 17'],
+  // A battery lying down, its terminal on the right; the level fills it from the left.
+  battery: ['M4 7.5h13a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 15V9A1.5 1.5 0 0 1 4 7.5z', 'M21 10.5v3'],
+  bolt: ['M13 3 6.5 13H12l-1 8 6.5-10H12z'],
 };
+/** At or under this, a phone that is not charging shows its level in the alert colour. */
+const LOW_BATTERY = 15;
 
 function icon(paths: readonly string[], className = 'ic'): SVGSVGElement {
   const svg = document.createElementNS(SVG, 'svg');
@@ -376,9 +382,25 @@ list.addEventListener(
   true,
 );
 
+/** The battery's level as a glyph that fills with it, a bolt while charging, and the percentage. */
+function batteryReading({ level, charging }: PhoneBattery): HTMLSpanElement {
+  const node = element('span', 'battery');
+  node.toggleAttribute('data-charging', charging);
+  node.toggleAttribute('data-low', !charging && level <= LOW_BATTERY);
+  const glyph = icon(ICON.battery);
+  const fill = document.createElementNS(SVG, 'rect');
+  // Inside the outline: 4.5 to 16.5 across. An empty phone still shows a sliver.
+  for (const [name, value] of [['x', 4.5], ['y', 9.5], ['height', 5], ['rx', 0.5], ['width', Math.max(0.8, (12 * level) / 100)]] as const) fill.setAttribute(name, String(value));
+  glyph.append(fill);
+  node.append(glyph);
+  if (charging) node.append(icon(ICON.bolt, 'ic bolt'));
+  node.append(element('span', '', `${level}%`));
+  return node;
+}
+
 function renderPhone(snapshot: Snapshot): void {
   const link = snapshot.phone;
-  const key = link ? `${link.name}:${link.connected}` : '';
+  const key = link ? `${link.name}:${link.connected}:${link.battery ? `${link.battery.level}:${link.battery.charging}` : ''}` : '';
   phone.hidden = !snapshot.texts;
   if (phone.dataset.key === key) return;
   phone.dataset.key = key;
@@ -391,10 +413,13 @@ function renderPhone(snapshot: Snapshot): void {
     return;
   }
   const status = link.connected ? 'connected' : 'not connected';
+  const battery = link.connected ? link.battery : null;
+  const spoken = battery ? `${status}, battery ${battery.level}%${battery.charging ? ', charging' : battery.level <= LOW_BATTERY ? ', low' : ''}` : status;
   phone.setAttribute('aria-haspopup', 'menu');
-  phone.title = `${link.name}, ${status}. Phone options`;
-  phone.setAttribute('aria-label', `${link.name}, ${status}. Phone options`);
-  phone.replaceChildren(icon(ICON.phone), element('b', '', link.name), element('span', 'dot'), element('span', '', status));
+  phone.title = `${link.name}, ${spoken}. Phone options`;
+  phone.setAttribute('aria-label', `${link.name}, ${spoken}. Phone options`);
+  // Once the phone tells its battery, the reading takes the place of "connected": the dot says that.
+  phone.replaceChildren(icon(ICON.phone), element('b', '', link.name), element('span', 'dot'), battery ? batteryReading(battery) : element('span', '', status));
 }
 
 function renderStage(snapshot: Snapshot): void {

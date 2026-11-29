@@ -1,6 +1,8 @@
 package app.kainos.talk.ui
 
+import android.app.Application
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -12,7 +14,10 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.core.app.ApplicationProvider
 import app.kainos.talk.sync.PairingState
+import app.kainos.talk.sync.SharedFolders
 import app.kainos.talk.sync.SyncClient
 import app.kainos.talk.sync.SyncStatus
 import app.kainos.talk.ui.talk.TalkApp
@@ -64,10 +69,33 @@ class TalkUiTest {
         sync.pairing.value = PairingState.Idle
         compose.waitForIdle()
         compose.onNodeWithText("Connected. Your texts show on this computer.").assertExists()
+        compose.onNodeWithText("Folders the PC can open").assertExists()
+        compose.onNodeWithText("Your computer sees only the folders you add here.").assertExists()
+        compose.onNodeWithText("Add folder").assertExists()
         compose.onNodeWithText("Allow file notifications").assertExists()
-        compose.onNodeWithText("Forget this computer").performClick()
+        compose.onNodeWithText("Forget this computer").performScrollTo().performClick()
         assertTrue(sync.forgotten)
         compose.onNodeWithContentDescription("Connect to studio-desktop").assertExists()
+    }
+
+    @Test
+    fun pairedScreenListsSharedFoldersAndRemovesOne() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val store = SharedFolders(app)
+        store.add(Uri.parse("content://com.android.externalstorage.documents/tree/primary%3ADCIM%2FCamera"))
+        store.add(Uri.parse("content://com.android.externalstorage.documents/tree/primary%3ADocuments"))
+        sync.status.value = SyncStatus.Connected("studio-desktop")
+
+        start()
+        compose.onNodeWithText("Folders the PC can open").assertExists()
+        compose.onNodeWithText("Camera").assertExists()
+        compose.onNodeWithText("Documents").assertExists()
+
+        compose.onNodeWithContentDescription("Remove Camera").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Camera").assertCountEquals(0)
+        compose.onNodeWithText("Documents").assertExists()
+        assertEquals(listOf("Documents"), store.list().map { it.name })
     }
 
     @Test

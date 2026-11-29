@@ -43,11 +43,15 @@ class SyncPairingTest {
     private class FakePairingPc(
         identity: Pkcs12Identity,
         private val sendPairedImmediately: Boolean = false,
+        private val refuseAfterNonce: Boolean = false,
     ) : AutoCloseable {
         private val tls = SSLContext.getInstance("TLSv1.3").apply { init(identity.keyManagers(), null, null) }.socketFactory
         private val server = ServerSocket(0)
         val port get() = server.localPort
         val firstFrameType = CompletableDeferred<String>()
+        val pairFrame = CompletableDeferred<JSONObject>()
+        val pairNonce = CompletableDeferred<String>()
+        val frameOrder = java.util.concurrent.CopyOnWriteArrayList<String>()
         val confirmed = CompletableDeferred<Unit>()
         val closed = CompletableDeferred<Unit>()
         val connections = AtomicInteger(0)
@@ -63,16 +67,29 @@ class SyncPairingTest {
                             val socket = (tls.createSocket(raw, null, raw.port, false) as SSLSocket).apply { useClientMode = false }
                             val reader = socket.inputStream.bufferedReader(Charsets.UTF_8)
                             val writer = socket.outputStream.bufferedWriter(Charsets.UTF_8)
-                            val first = reader.readLine() ?: return@Thread
-                            firstFrameType.complete(JSONObject(first).getString("t"))
+                            val first = JSONObject(reader.readLine() ?: return@Thread)
+                            frameOrder.add(first.getString("t"))
+                            firstFrameType.complete(first.getString("t"))
+                            pairFrame.complete(first)
                             writer.write("""{"t":"pairCode","nonce":"pc-nonce-1"}""" + "\n")
                             if (sendPairedImmediately) {
                                 writer.write("""{"t":"paired","deviceId":"impostor-device"}""" + "\n")
                             }
                             writer.flush()
                             while (true) {
-                                val next = reader.readLine() ?: break
-                                if (JSONObject(next).getString("t") == "pairConfirm") confirmed.complete(Unit)
+                                val next = JSONObject(reader.readLine() ?: break)
+                                val type = next.getString("t")
+                                frameOrder.add(type)
+                                when (type) {
+                                    "pairNonce" -> {
+                                        pairNonce.complete(next.getString("nonce"))
+                                        if (refuseAfterNonce) {
+                                            writer.write("""{"t":"pairRefused"}""" + "\n")
+                                            writer.flush()
+                                        }
+                                    }
+                                    "pairConfirm" -> confirmed.complete(Unit)
+                                }
                             }
                         } catch (_: IOException) {
                             // Peer closed the TLS socket.
@@ -103,6 +120,65 @@ class SyncPairingTest {
         port = port,
         lanAvailable = MutableStateFlow(true),
     )
+
+    @Test
+    fun pairingCommitsFirstThenRevealsNonceAfterPairCode() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val phoneIdentity = identity("phone.p12")
+        val pcIdentity = identity("impostor.p12")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        FakePairingPc(pcIdentity).use { pc ->
+            val client = newClient(context, pc.port, scope)
+            try {
+                client.pair(FoundPc("Test PC", listOf("127.0.0.1"), pcIdentity.fingerprint))
+                val shown = withTimeout(5_000) { client.pairing.first { it is PairingState.Code } } as PairingState.Code
+                val pair = withTimeout(3_000) { pc.pairFrame.await() }
+                assertEquals("pair", pair.getString("t"))
+                assertEquals(7, pair.getInt("v"))
+                assertTrue("pair frame must not reveal nonce before pairCode", !pair.has("nonce"))
+                val commit = pair.getString("commit")
+                assertTrue("commit must be 64 lower-case hex chars", Regex("^[0-9a-f]{64}$").matches(commit))
+
+                val nonce = withTimeout(3_000) { pc.pairNonce.await() }
+                assertEquals(commit, SyncProtocol.commit(nonce))
+                assertEquals(
+                    SyncProtocol.pairingCode(pcIdentity.fingerprint, phoneIdentity.fingerprint, nonce, "pc-nonce-1"),
+                    shown.code,
+                )
+
+                client.confirmCode(true)
+                withTimeout(5_000) { pc.confirmed.await() }
+                assertEquals(listOf("pair", "pairNonce", "pairConfirm"), pc.frameOrder)
+
+                client.confirmCode(false)
+                withTimeout(3_000) { pc.closed.await() }
+                pc.checkNoFailure()
+            } finally {
+                scope.cancel()
+                SyncSettings(context).clear()
+            }
+        }
+    }
+
+    @Test
+    fun pairRefusedAfterPairNonceEndsPairingWithRefused() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pcIdentity = identity("impostor.p12")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        FakePairingPc(pcIdentity, refuseAfterNonce = true).use { pc ->
+            val client = newClient(context, pc.port, scope)
+            try {
+                val result = client.pairAt(listOf("127.0.0.1"), pcIdentity.fingerprint, "Test PC") {}
+                assertEquals(PairResult.Refused, result)
+                assertEquals(listOf("pair", "pairNonce"), pc.frameOrder)
+                assertNull(SyncSettings(context).load())
+                pc.checkNoFailure()
+            } finally {
+                scope.cancel()
+                SyncSettings(context).clear()
+            }
+        }
+    }
 
     @Test
     fun cancelAfterCodesMatchClosesSocketAndEndsPairing() = runBlocking {

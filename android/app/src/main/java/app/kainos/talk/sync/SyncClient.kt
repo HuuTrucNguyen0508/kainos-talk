@@ -1,19 +1,26 @@
 package app.kainos.talk.sync
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
+import android.os.CancellationSignal
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.first
 import app.kainos.talk.hub.ReplyResult
 import app.kainos.talk.hub.TalkHub
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -133,6 +140,10 @@ class SyncClient(
     private val lanWaitMs: Long = LAN_WAIT_MS,
     /** The phone's calls: reported to the PC, and answered, ended or placed from it. */
     private val calls: CallControl = NoCalls,
+    /** Phone battery level and charging state, observed only while connected to a PC with `battery`. */
+    private val battery: Flow<BatteryStatus> = batteryStatusFlow(context),
+    /** Rings the phone loudly when the PC sends `ring`. */
+    private val ringer: RingControl = NoRinger,
     /** Clipboard writes from the PC. */
     private val clipboard: ClipboardBridge = AndroidClipboard(context),
     /** Opens shared content URIs for upload to the PC. */
@@ -147,7 +158,15 @@ class SyncClient(
     private val onOutgoingFileFailure: (name: String, error: String) -> Unit = { name, error ->
         android.util.Log.w("SyncClient", "outgoing file failed ($name): $error")
     },
+    /** Browses and opens files inside the folders the user shared with the PC. */
+    private val phoneFiles: PhoneFileBrowser = PhoneFiles(context),
+    /** Searches the phone's contacts when the PC asks with `findContacts`. */
+    private val contacts: ContactSearch = PhoneContacts(context),
+    private val contactsDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : SyncControl {
+    private data class ContactLookup(val frame: PcFrame.FindContacts, val cancellation: CancellationSignal)
+    private data class ContactReply(val id: String, val result: ContactsResult, val cancellation: CancellationSignal)
+
     private class ActivePairing {
         val confirmation = CompletableDeferred<Boolean>()
         val cancelled = CompletableDeferred<Unit>()
@@ -350,7 +369,7 @@ class SyncClient(
                         val reader = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8))
                         val writer = OutputStreamWriter(socket.outputStream, Charsets.UTF_8)
                         val nonce = randomToken(16)
-                        writer.write(SyncProtocol.pair(deviceName(), nonce) + "\n")
+                        writer.write(SyncProtocol.pair(deviceName(), SyncProtocol.commit(nonce)) + "\n")
                         writer.flush()
                         val code = when (val first = SyncProtocol.parse(reader.readLine() ?: "")) {
                             is PcFrame.PairCode -> first
@@ -370,6 +389,9 @@ class SyncClient(
                                 }
                             }
                         }
+                        if (attempt.cancelled.isCompleted) return@coroutineScope PairResult.Cancelled
+                        writer.write(SyncProtocol.pairNonce(nonce) + "\n")
+                        writer.flush()
                         onCode(SyncProtocol.pairingCode(seen!!, identity.fingerprint, nonce, code.nonce))
                         socket.soTimeout = PAIRING_TIMEOUT_MS
                         val confirmSent = AtomicBoolean(false)
@@ -409,7 +431,7 @@ class SyncClient(
                     closer.cancel()
                 }
             }
-        } catch (e: kotlinx.coroutines.CancellationException) {
+        } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
@@ -486,7 +508,7 @@ class SyncClient(
                     backoff = MIN_BACKOFF_MS
                 }
                 failed = outcome != Outcome.CLOSED_AFTER_WELCOME
-            } catch (e: kotlinx.coroutines.CancellationException) {
+            } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // Forget closes the socket, so its read fails; a forgotten PC is not offline.
@@ -525,12 +547,15 @@ class SyncClient(
         }
         val lock = Mutex()
         val writer = OutputStreamWriter(socket.outputStream, Charsets.UTF_8)
-        suspend fun send(line: String) = lock.withLock {
+        suspend fun sendIf(line: String, shouldSend: () -> Boolean) = lock.withLock {
             withContext(Dispatchers.IO) {
-                writer.write(line + "\n")
-                writer.flush()
+                if (shouldSend()) {
+                    writer.write(line + "\n")
+                    writer.flush()
+                }
             }
         }
+        suspend fun send(line: String) = sendIf(line) { true }
         try {
             // The PC pings every 60 s; silence for 90 s means the connection is dead.
             socket.soTimeout = 90_000
@@ -551,6 +576,7 @@ class SyncClient(
             send(SyncProtocol.hello(pc.deviceId))
             val welcome = when (val answer = SyncProtocol.parse(reader.readLine() ?: return@coroutineScope Outcome.CLOSED)) {
                 is PcFrame.Welcome -> {
+                    if (answer.v < SyncProtocol.MIN_VERSION) return@coroutineScope Outcome.MISMATCH
                     val name = answer.name.ifBlank { pc.host }
                     // A PC with Tailscale down for the moment sends none: the last ones known still count.
                     remember(saved.copy(pcName = name, tailnet = answer.tailnet.ifEmpty { saved.tailnet }))
@@ -566,12 +592,40 @@ class SyncClient(
             }
             val syncer = launch { syncConversations(welcome, ::send) }
             val caller = launch { syncCalls(::send) }
+            val batterySync = if (SyncProtocol.CAP_BATTERY in welcome.caps) {
+                launch { battery.distinctUntilChanged().collect { send(SyncProtocol.battery(it.level, it.charging)) } }
+            } else {
+                null
+            }
             val textSender = launch { transfers.drainTexts(outbox.texts) }
             val fileSender = launch { transfers.drainFiles(outbox.files) }
+            val contactRequests = Channel<ContactLookup>(Channel.CONFLATED)
+            val contactReplies = Channel<ContactReply>(Channel.CONFLATED)
+            var latestContactSearch: CancellationSignal? = null
+            val contactWorker = launch(contactsDispatcher) {
+                for ((frame, cancellation) in contactRequests) {
+                    if (cancellation.isCanceled) continue
+                    val result = try {
+                        contacts.find(frame.query, cancellation)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        ContactsResult.error("could not read contacts")
+                    }
+                    if (isActive && !cancellation.isCanceled) {
+                        contactReplies.trySend(ContactReply(frame.id, result, cancellation))
+                    }
+                }
+            }
+            val contactSender = launch {
+                for ((id, result, cancellation) in contactReplies) {
+                    sendIf(SyncProtocol.contactsResult(id, result)) { !cancellation.isCanceled }
+                }
+            }
             try {
                 while (isActive) {
                     val line = withContext(Dispatchers.IO) { reader.readLine() } ?: break
-                    when (val frame = SyncProtocol.parse(line)) {
+                    when (val frame = SyncProtocol.parse(line) ?: break) {
                         PcFrame.Ping -> send(SyncProtocol.pong())
                         is PcFrame.GetImage -> launch {
                             val jpeg = withContext(Dispatchers.IO) { runCatching { pictures(frame.id) }.getOrNull() }
@@ -598,6 +652,38 @@ class SyncClient(
                             }
                             send(SyncProtocol.replyResult(frame.id, error))
                         }
+                        is PcFrame.Ring -> launch {
+                            val pcName = welcome.name.ifBlank { saved.pcName }
+                            val error = withContext(Dispatchers.IO) { ringer.ring(pcName) }
+                            send(SyncProtocol.replyResult(frame.id, error))
+                        }
+                        is PcFrame.Browse -> if (SyncProtocol.CAP_FILES in welcome.caps) {
+                            launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    runCatching { phoneFiles.browse(frame.ref, frame.offset) }
+                                        .getOrElse { BrowseResult.error("could not read folder") }
+                                }
+                                send(SyncProtocol.browseResult(frame.id, result))
+                            }
+                        }
+                        is PcFrame.Fetch -> if (SyncProtocol.CAP_FILES in welcome.caps) {
+                            launch {
+                                val error = withContext(Dispatchers.IO) {
+                                    runCatching { phoneFiles.validateFetch(frame.ref) }
+                                        .getOrElse { "could not read file" }
+                                }
+                                send(SyncProtocol.replyResult(frame.id, error))
+                                if (error == null) {
+                                    outbox.files.trySend(OutgoingFiles.Fetch(frame.id) { phoneFiles.openForFetch(frame.ref) })
+                                }
+                            }
+                        }
+                        is PcFrame.FindContacts -> if (SyncProtocol.CAP_CONTACTS in welcome.caps) {
+                            latestContactSearch?.cancel()
+                            val cancellation = CancellationSignal()
+                            latestContactSearch = cancellation
+                            contactRequests.trySend(ContactLookup(frame, cancellation))
+                        }
                         is PcFrame.Clip,
                         is PcFrame.FileOffer,
                         is PcFrame.FileChunk,
@@ -609,6 +695,11 @@ class SyncClient(
                     }
                 }
             } finally {
+                contactReplies.cancel()
+                contactSender.cancel()
+                contactRequests.cancel()
+                contactWorker.cancel()
+                latestContactSearch?.cancel()
                 if (activeOutbox === outbox) activeOutbox = null
                 outbox.texts.close()
                 outbox.files.close()
@@ -619,6 +710,7 @@ class SyncClient(
                 transfers.abortIncoming()
                 syncer.cancel()
                 caller.cancel()
+                batterySync?.cancel()
                 textSender.cancel()
                 fileSender.cancel()
             }
@@ -812,4 +904,31 @@ internal fun lanAvailability(context: Context): Flow<Boolean> = callbackFlow {
         trySend(networks.isNotEmpty())
     }
     awaitClose { manager.unregisterNetworkCallback(callback) }
+}.distinctUntilChanged()
+
+/** Battery percentage (0..100) and charging state reported to a protocol 7+ PC. */
+data class BatteryStatus(val level: Int, val charging: Boolean)
+
+internal fun batteryStatusFromIntent(intent: Intent?): BatteryStatus? {
+    if (intent == null) return null
+    val rawLevel = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+    if (rawLevel < 0 || scale <= 0) return null
+    val level = ((rawLevel * 100L + scale / 2L) / scale).toInt().coerceIn(0, 100)
+    val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+    val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+    return BatteryStatus(level, charging)
+}
+
+/** Observes sticky `ACTION_BATTERY_CHANGED` broadcasts while collected, unregistering on cancel. */
+internal fun batteryStatusFlow(context: Context): Flow<BatteryStatus> = callbackFlow {
+    val appContext = context.applicationContext ?: context
+    val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            batteryStatusFromIntent(intent)?.let(::trySend)
+        }
+    }
+    val sticky = appContext.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED), Context.RECEIVER_NOT_EXPORTED)
+    batteryStatusFromIntent(sticky)?.let(::trySend)
+    awaitClose { runCatching { appContext.unregisterReceiver(receiver) } }
 }.distinctUntilChanged()

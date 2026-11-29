@@ -13,6 +13,7 @@ const detail = document.getElementById('detail')!;
 const problem = document.getElementById('problem')!;
 const answer = document.getElementById('answer') as HTMLButtonElement;
 const decline = document.getElementById('decline') as HTMLButtonElement;
+const declineText = document.getElementById('decline-text') as HTMLButtonElement;
 
 const SVG = 'http://www.w3.org/2000/svg';
 /** The handset, upright for Answer and turned down for Decline (the Texts page draws the same). */
@@ -34,6 +35,7 @@ answer.prepend(handset(false));
 decline.prepend(handset(true));
 answer.addEventListener('click', () => api.answer());
 decline.addEventListener('click', () => api.decline());
+declineText.addEventListener('click', () => api.declineAndText());
 
 function render(state: CallPopupState): void {
   const { call } = state;
@@ -41,6 +43,8 @@ function render(state: CallPopupState): void {
   detail.textContent = call.name && call.number ? `${call.number} is calling your phone` : 'Calling your phone';
   answer.disabled = state.pending;
   decline.disabled = state.pending;
+  declineText.hidden = !state.textable;
+  declineText.disabled = state.pending;
   problem.textContent = state.failure ? `Your phone didn’t do that: ${state.failure}.` : '';
 }
 

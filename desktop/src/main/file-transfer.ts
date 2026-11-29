@@ -34,7 +34,7 @@ export interface TransferOptions {
   readonly wire: TransferWire;
   /** Where received files go, asked when each one starts: the folder the user chose. */
   readonly dir: () => string;
-  readonly onReceived: (outcome: FileOutcome) => void;
+  readonly onReceived: (outcome: FileOutcome, fetch?: string) => void;
   readonly onSent: (outcome: FileOutcome) => void;
 }
 
@@ -56,6 +56,7 @@ const GONE = 'phone disconnected';
 /** The file being received: at most one, written to `tempPath` in order along `written`. */
 interface Incoming {
   readonly id: string;
+  readonly fetch: string | undefined;
   readonly name: string;
   readonly size: number;
   /** The folder it goes to, fixed when it starts so its temporary file sits beside it. */
@@ -159,7 +160,7 @@ export function createTransfers({ wire, dir, onReceived, onSent }: TransferOptio
       .catch(() => undefined)
       .then(() => unlink(file.tempPath))
       .catch(() => undefined);
-    onReceived({ ok: false, name: file.name, error });
+    onReceived({ ok: false, name: file.name, error }, file.fetch);
   }
 
   function offered(frame: Extract<FileFrame, { t: 'fileOffer' }>): void {
@@ -168,6 +169,7 @@ export function createTransfers({ wire, dir, onReceived, onSent }: TransferOptio
     const target = dir();
     const file: Incoming = {
       id: frame.id,
+      fetch: frame.fetch,
       name: safeFileName(frame.name),
       size: frame.size,
       dir: target,
@@ -231,7 +233,7 @@ export function createTransfers({ wire, dir, onReceived, onSent }: TransferOptio
       incoming = undefined;
       flowAgain();
       wire.send({ t: 'fileResult', id: file.id, ok: true, error: null });
-      onReceived({ ok: true, name: basename(path), path });
+      onReceived({ ok: true, name: basename(path), path }, file.fetch);
     });
     void file.finishing.catch((error: unknown) => {
       if (!isCurrent()) return;

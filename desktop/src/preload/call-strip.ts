@@ -1,20 +1,26 @@
-// Preload for the strip over a tab with a call on: exposes window.kainosCall and nothing else.
+// Preload for the strip over the tab on screen while a call is on: exposes window.kainosCall and nothing else.
 import { contextBridge, ipcRenderer } from 'electron';
-import { Channel } from '../shared/ipc.ts';
+import { Channel, type CallStripState } from '../shared/ipc.ts';
 import { followTheme } from './theme.ts';
 
-/** What the tab shows under the strip. */
-export type CallShowing = 'call' | 'chats';
-
 export interface CallStripApi {
-  /** Switches the tab between the call and the chats. */
+  onFocus(listener: () => void): void;
+  onState(listener: (state: CallStripState) => void): void;
+  /** Switches the tab between its own call and its chats. */
   toggle(): void;
-  onShowing(listener: (showing: CallShowing) => void): void;
+  /** Ends the phone's call. */
+  hangUp(): void;
+  /** Mutes or unmutes this PC on the phone's call. */
+  /** Opens Texts, where the phone's call is. */
+  openTexts(): void;
 }
 
 const api: CallStripApi = {
+  onFocus: (listener) => ipcRenderer.on(Channel.focusCallStrip, () => listener()),
+  onState: (listener) => ipcRenderer.on(Channel.callStrip, (_event, state: CallStripState) => listener(state)),
   toggle: () => ipcRenderer.send(Channel.callToggle),
-  onShowing: (listener) => ipcRenderer.on(Channel.callShowing, (_event, raw: unknown) => listener(raw === 'chats' ? 'chats' : 'call')),
+  hangUp: () => ipcRenderer.send(Channel.callHangUp),
+  openTexts: () => ipcRenderer.send(Channel.callOpenTexts),
 };
 
 contextBridge.exposeInMainWorld('kainosCall', api);

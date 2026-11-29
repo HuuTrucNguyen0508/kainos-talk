@@ -9,10 +9,19 @@
     <script src="call-strip.js" defer></script>
   </head>
   <body>
-    <button type="button" id="strip" data-showing="call">
-      <span class="lamp" aria-hidden="true"></span>
-      <span class="label">Call in progress</span>
-      <span class="action" id="action">Back to chats</span>
-    </button>
+    <div class="strip" id="strip">
+      <section class="phone" id="phone" aria-label="Phone call" hidden>
+        <span class="lamp" aria-hidden="true"></span>
+        <button type="button" class="who" id="who" title="Open Texts"></button>
+        <span class="clock" id="clock"></span>
+        <span class="note" id="note" role="status"></span>
+        <button type="button" class="end" id="end">End call</button>
+      </section>
+      <button type="button" class="web" id="web" data-showing="call" hidden>
+        <span class="lamp" aria-hidden="true"></span>
+        <span class="label">Call in progress</span>
+        <span class="action" id="action">Back to chats</span>
+      </button>
+    </div>
   </body>
 </html>

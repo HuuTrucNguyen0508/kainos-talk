@@ -1,3 +1,4 @@
+import type { PhoneBattery } from './sms.ts';
 import type { Unread } from './unread.ts';
 
 /** IPC channel names shared by main and both preloads. */
@@ -16,9 +17,10 @@ export const Channel = {
   pageActivity: 'kainos:page-activity',
   /** Main to the dock: put keyboard focus on the active service's tab. */
   focusDock: 'kainos:focus-dock',
+  focusCallStrip: 'kainos:focus-call-strip',
   /** Dock to main: open the dock options menu. */
   openBarMenu: 'kainos:open-bar-menu',
-  /** Dock to main: open the phone island's menu (Open Texts, Forget this phone). */
+  /** Dock to main: open the phone island's menu (Open Texts, Ring phone, Forget this phone). */
   openPhoneMenu: 'kainos:open-phone-menu',
   /** Main to the dock: how the dock page is placed (DockFrame). */
   dockFrame: 'kainos:dock-frame',
@@ -46,11 +48,31 @@ export const Channel = {
   serverCancel: 'kainos:server-cancel',
   /** Call strip to main: switch the active tab between its call and its chats. */
   callToggle: 'kainos:call-toggle',
-  /** Main to the call strip: what the tab shows under it ('call' or 'chats'). */
-  callShowing: 'kainos:call-showing',
+  /** Main to the call strip: what it shows (CallStripState). */
+  callStrip: 'kainos:call-strip',
+  /** Call strip to main: end the phone's call. */
+  callHangUp: 'kainos:call-hang-up',
+  /** Call strip to main: open Texts, where the phone's call is. */
+  callOpenTexts: 'kainos:call-open-texts',
   /** Dock to main: a tab drag started (true) or ended (false). */
   dockDrag: 'kainos:dock-drag',
 } as const;
+
+/**
+ * The strip over the tab on screen. `web`: the tab's own call, and what shows under the strip
+ * (its call or its chats). `phone`: the phone's call, on every tab but Texts.
+ */
+export interface CallStripState {
+  readonly web: 'call' | 'chats' | null;
+  readonly phone: {
+    /** Name, else number, else "Hidden number". */
+    readonly who: string;
+    readonly sinceMs: number;
+    /** End call on its way to the phone, and why the last call action failed. */
+    readonly pending: boolean;
+    readonly failure: string | null;
+  } | null;
+}
 
 /** The dock's reserved strip along the bottom of the window, in pixels, when it is always shown. */
 export const DOCK_HEIGHT = 64;
@@ -118,10 +140,12 @@ export interface ServiceSnapshot {
   readonly muted: boolean;
 }
 
-/** The paired phone as the dock shows it: its name and whether it is connected, nothing else. */
+/** The paired phone as the dock shows it: its name, whether it is connected, and its battery. */
 export interface PhoneLink {
   readonly name: string;
   readonly connected: boolean;
+  /** Null until the connected phone sends one, and while it is away. */
+  readonly battery: PhoneBattery | null;
 }
 
 export interface Snapshot {

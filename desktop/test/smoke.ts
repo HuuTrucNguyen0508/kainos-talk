@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { connectPaired, conversation, startPairing, type FakePhoneLink } from './fake-phone.ts';
+import { callEntry, connectPaired, conversation, liveCall, startPairing, type FakeNode, type FakePhoneLink } from './fake-phone.ts';
 import { markPng } from '../src/main/app-icon.ts';
 
 const desktop = fileURLToPath(new URL('..', import.meta.url));
@@ -67,6 +67,7 @@ interface FakeNotification {
   readonly replaces: number;
   readonly summary: string;
   readonly body: string;
+  readonly actions: readonly string[];
 }
 
 interface PrivateBus {
@@ -83,10 +84,10 @@ interface PrivateBus {
   stop(): void;
 }
 
-/** The environment minus anything that leads to the user's real desktop session. */
+/** Isolates the desktop session and makes Electron launch as an app. */
 function offDesktop(extra: Record<string, string> = {}): Record<string, string> {
   const env = { ...process.env } as Record<string, string>;
-  for (const name of ['DISPLAY', 'WAYLAND_DISPLAY', 'HYPRLAND_INSTANCE_SIGNATURE', 'DBUS_SESSION_BUS_ADDRESS', 'DBUS_STARTER_ADDRESS', 'DBUS_STARTER_BUS_TYPE']) delete env[name];
+  for (const name of ['DISPLAY', 'WAYLAND_DISPLAY', 'HYPRLAND_INSTANCE_SIGNATURE', 'DBUS_SESSION_BUS_ADDRESS', 'DBUS_STARTER_ADDRESS', 'DBUS_STARTER_BUS_TYPE', 'ELECTRON_RUN_AS_NODE']) delete env[name];
   return { ...env, ...extra };
 }
 
@@ -235,17 +236,19 @@ function inService<T>(app: ElectronApplication, id: ServiceId, code: string, ges
   ) as Promise<T>;
 }
 
-/** Sends a key through Electron's input pipeline (before-input-event sees it), to the dock or a service. */
-function sendKey(app: ElectronApplication, target: 'dock' | ServiceId, keyCode: string, modifiers: string[] = []): Promise<void> {
+/** Sends a key through Electron's input pipeline (before-input-event sees it), to the strip, dock or a service. */
+function sendKey(app: ElectronApplication, target: 'strip' | 'dock' | ServiceId, keyCode: string, modifiers: string[] = []): Promise<void> {
   return app.evaluate(
-    ({ BaseWindow }, { index, keyCode, modifiers }) => {
+    ({ BaseWindow }, { index, strip, keyCode, modifiers }) => {
       const win = BaseWindow.getAllWindows().find((w) => w.contentView.children.length > 0)!;
-      const contents = (win.contentView.children.filter((v) => !(v as Electron.WebContentsView).webContents.getURL().endsWith('/call-strip.html')).at(index) as Electron.WebContentsView).webContents;
+      const views = win.contentView.children as Electron.WebContentsView[];
+      const isStrip = (view: Electron.WebContentsView) => view.webContents.getURL().endsWith('/call-strip.html');
+      const contents = (strip ? views.find(isStrip) : views.filter((v) => !isStrip(v)).at(index))!.webContents;
       const mods = modifiers as NonNullable<Electron.KeyboardInputEvent['modifiers']>;
       contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers: mods });
       contents.sendInputEvent({ type: 'keyUp', keyCode, modifiers: mods });
     },
-    { index: target === 'dock' ? -1 : SERVICE_IDS.indexOf(target), keyCode, modifiers },
+    { index: target === 'dock' || target === 'strip' ? -1 : SERVICE_IDS.indexOf(target), strip: target === 'strip', keyCode, modifiers },
   );
 }
 
@@ -513,7 +516,10 @@ async function screenshot(app: ElectronApplication, name: string): Promise<void>
     const layers: { url: string; x: number; y: number }[] = [];
     for (const view of win.contentView.children as Electron.WebContentsView[]) {
       const { x, y } = view.getBounds();
-      if (view.getVisible()) layers.push({ url: (await view.webContents.capturePage()).toDataURL(), x, y });
+      if (view.getVisible()) {
+        await view.webContents.executeJavaScript('new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))');
+        layers.push({ url: (await view.webContents.capturePage()).toDataURL(), x, y });
+      }
     }
     const canvas = new BrowserWindow({ show: false, width: 200, height: 200 });
     await canvas.loadURL('about:blank');
@@ -557,9 +563,19 @@ function nextAppEvent<T>(app: ElectronApplication, event: string): Promise<T> {
         const timer = setTimeout(() => reject(new Error(`no ${name} event`)), 10_000);
         electronApp.once(name as 'ready', (payload: unknown) => {
           clearTimeout(timer);
-          const record = payload as { serviceId?: string; muted?: boolean; notification?: unknown };
+          const record = payload as { serviceId?: string; kind?: string; callId?: string; muted?: boolean; notification?: unknown };
           (globalThis as Record<string, unknown>).__kainosLast = payload;
-          resolve(typeof payload === 'string' ? payload : { serviceId: record.serviceId, muted: record.muted, shown: Boolean(record.notification) });
+          resolve(
+            typeof payload === 'string'
+              ? payload
+              : {
+                  serviceId: record.serviceId,
+                  muted: record.muted,
+                  shown: Boolean(record.notification),
+                  ...(record.kind !== undefined && { kind: record.kind }),
+                  ...(record.callId !== undefined && { callId: record.callId }),
+                },
+          );
         });
       }),
     event,
@@ -996,6 +1012,27 @@ async function run(profile: string): Promise<void> {
     check((await poll(() => tabState(page, 'inbox'), (t) => t === 'count:2', 5000)) === 'count:2', 'the Texts tab counts unread texts');
     const phoneIsland = await poll(() => page.locator('#phone').innerText(), (t) => /Pixel 9/.test(t) && /\bconnected/.test(t), 5000);
     check(/Pixel 9\s*connected/.test(phoneIsland), "the dock's phone island names the phone and says it is connected", phoneIsland.replace(/\s+/g, ' '));
+    // Protocol 7: the phone sends its battery, and the reading takes the place of "connected".
+    smsPhone.send({ t: 'battery', level: 82, charging: true });
+    const charging = await poll(() => page.locator('#phone').innerText(), (t) => /82%/.test(t), 5000);
+    const chargingLabel = await page.locator('#phone').getAttribute('aria-label');
+    check(
+      /Pixel 9\s*82%/.test(charging) && (await page.locator('#phone .battery[data-charging] .bolt').count()) === 1 && chargingLabel === 'Pixel 9, connected, battery 82%, charging. Phone options',
+      "the phone island shows the phone's battery, charging, and says it in words",
+      `${charging.replace(/\s+/g, ' ')} | ${chargingLabel}`,
+    );
+    await screenshot(app, '04e-phone-battery-charging');
+    smsPhone.send({ t: 'battery', level: 12, charging: false });
+    await poll(() => page.locator('#phone').innerText(), (t) => /12%/.test(t), 5000);
+    const low = await page.locator('#phone .battery').evaluate((node) => ({
+      low: node.hasAttribute('data-low'),
+      color: getComputedStyle(node).color,
+      alert: getComputedStyle(document.body).getPropertyValue('--alert').trim(),
+      fill: (node.querySelector('rect')?.getAttribute('width') ?? ''),
+    }));
+    const alertRgb = low.alert.replace(/^#(..)(..)(..)$/, (_, r: string, g: string, b: string) => `rgb(${[r, g, b].map((h) => parseInt(h, 16)).join(', ')})`);
+    check(low.low && low.color === alertRgb && low.fill === '1.44', 'a low battery that is not charging shows in the alert colour, its glyph filled to the level', JSON.stringify(low));
+    await screenshot(app, '04e-phone-battery-low');
     await sleep(500);
     await screenshot(app, '04e-sms-inbox');
     await inService(app, 'inbox', `document.querySelector('.row[data-key="sms|0|s:garage"]').click(); 1`, true);
@@ -1039,7 +1076,140 @@ async function run(profile: string): Promise<void> {
     await page.locator('#phone').click();
     await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Open Texts', 5000);
     const linkedItems = await menuItems(app);
-    check(JSON.stringify(linkedItems) === '["Open Texts","Send files to phone…","Connect another phone…","Forget Pixel 9…"]', 'with the phone connected, its menu offers Send files to phone…', JSON.stringify(linkedItems));
+    check(JSON.stringify(linkedItems) === '["Open Texts","Ring phone","Send files to phone…","Browse phone files…","Connect another phone…","Forget Pixel 9…"]', 'with the phone connected, its menu offers Ring phone, Send files to phone… and Browse phone files…', JSON.stringify(linkedItems));
+    await clickMenuItem(app, 'Ring phone');
+    check(typeof (await smsPhone.next('ring', 5000)).id === 'string', 'Ring phone rings the phone');
+    smsPhone.answerRings = false;
+    const ringNotesBefore = bus?.notifications.length ?? 0;
+    const menusBefore = (await menus(app)).length;
+    await page.locator('#phone').click();
+    await poll(() => menus(app), (all) => all.length > menusBefore, 5000);
+    await clickMenuItem(app, 'Ring phone');
+    const refusedRing = await smsPhone.next('ring', 5000);
+    smsPhone.send({ t: 'replyResult', id: refusedRing.id, ok: false, error: 'no alarm sound' });
+    const ringNote = await poll(async () => bus?.notifications.slice(ringNotesBefore).find((n) => n.summary === 'Pixel 9 did not ring'), Boolean, 5000);
+    check(ringNote?.body === 'No alarm sound.', 'a ring the phone refused shows the way other phone failures do', JSON.stringify(ringNote));
+    smsPhone.answerRings = true;
+
+    // Phone files: the phone shares DCIM; the window lists it, opens folders, pages a big one, and
+    // downloads a photo into the folder for phone files.
+    const phonePhoto = Buffer.from('JPEG bytes of a photo taken on the phone');
+    const manyFiles: readonly FakeNode[] = Array.from({ length: 501 }, (_, i) => ({
+      name: `note-${String(i).padStart(3, '0')}.txt`, dir: false, data: Buffer.from(String(i)),
+    }));
+    const fakeFolders = (many = manyFiles): readonly FakeNode[] => [
+      {
+        name: 'DCIM',
+        dir: true,
+        children: [
+          { name: 'Camera', dir: true, children: [{ name: 'IMG_2026 été.jpg', dir: false, data: phonePhoto, mime: 'image/jpeg' }] },
+          { name: 'Many', dir: true, children: many },
+        ],
+      },
+    ];
+    smsPhone.share(fakeFolders());
+    const filesMenusBefore = (await menus(app)).length;
+    await page.locator('#phone').click();
+    await poll(() => menus(app), (all) => all.length > filesMenusBefore, 5000);
+    await clickMenuItem(app, 'Browse phone files…');
+    const filesWindow = await poll(async () => app.windows().find((w) => w.url().endsWith('/renderer/phone-files.html')), Boolean, 10_000);
+    check(filesWindow !== undefined, 'Browse phone files… opens the Phone files window');
+    if (filesWindow) {
+      const files = filesWindow;
+      const rows = () => files.evaluate(() => [...document.querySelectorAll('.row .title')].map((node) => node.textContent ?? ''));
+      const heading = () => files.evaluate(() => document.querySelector('#current')?.textContent ?? '');
+      const listed = async (names: string[]) => JSON.stringify(await poll(rows, (now) => JSON.stringify(now) === JSON.stringify(names), 5000));
+      const top = await listed(['DCIM']);
+      check(top === '["DCIM"]' && (await heading()) === 'Shared folders', 'the window lists the folder the phone shares', top);
+      await files.locator('.row').first().click();
+      const dcim = await listed(['Camera', 'Many']);
+      check(dcim === '["Camera","Many"]' && (await heading()) === 'DCIM', 'clicking a shared folder opens it, folders first', `${await heading()}: ${dcim}`);
+      await files.locator('.row', { hasText: 'Many' }).click();
+      const range = () => files.locator('#range').innerText();
+      const firstPage = await poll(range, (t) => /^Showing 1–500 of 501$/.test(t), 5000);
+      check(/^Showing 1–500 of 501$/.test(firstPage) && (await rows()).length === 500, 'a folder of 501 files shows the first 500, and says so', firstPage);
+      const capsLockSelection = await files.evaluate(() => {
+        const main = document.querySelector('main')!;
+        document.querySelector<HTMLElement>('.row')?.focus({ preventScroll: true });
+        main.scrollTop = 1400;
+        const before = main.scrollTop;
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'A', ctrlKey: true, cancelable: true }));
+        const selected = document.querySelectorAll('.row[aria-selected="true"]').length;
+        const after = main.scrollTop;
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        return { before, after, selected };
+      });
+      check(capsLockSelection.selected === 500, 'Ctrl+A still selects the page with Caps Lock on', JSON.stringify(capsLockSelection));
+      check(capsLockSelection.before > 0 && capsLockSelection.before === capsLockSelection.after, 'redrawing the rows keeps the scroll position');
+
+      smsPhone.share(fakeFolders(manyFiles.slice(0, 499)));
+      await files.click('#next');
+      const shrunkPage = await poll(range, (t) => t === '499 items', 5000);
+      check(shrunkPage === '499 items' && (await rows()).length === 499, 'a vanished last page returns to the last page that still exists', shrunkPage);
+      smsPhone.share(fakeFolders());
+      await files.keyboard.press('Backspace');
+      await listed(['Camera', 'Many']);
+      await files.locator('.row', { hasText: 'Many' }).click();
+      await poll(range, (t) => /^Showing 1–500 of 501$/.test(t), 5000);
+      await files.click('#next');
+      const secondPage = await poll(range, (t) => /^Showing 501–501 of 501$/.test(t), 5000);
+      check(/^Showing 501–501 of 501$/.test(secondPage) && JSON.stringify(await rows()) === '["note-500.txt"]', 'Next shows the rest', secondPage);
+      await files.keyboard.press('Backspace');
+      await listed(['Camera', 'Many']);
+      const landed = await poll(() => files.evaluate(() => document.activeElement?.querySelector('.title')?.textContent ?? ''), (t) => t === 'Many', 3000);
+      check(landed === 'Many', 'Backspace goes back up, onto the folder it came from', landed);
+      await files.keyboard.press('ArrowUp');
+      await files.keyboard.press('Enter');
+      const camera = await listed(['IMG_2026 été.jpg']);
+      check(camera === '["IMG_2026 été.jpg"]' && (await heading()) === 'Camera', 'Enter opens the folder with focus', camera);
+      await files.locator('.row').first().click();
+      check((await files.locator('#download').innerText()) === 'Download 1 file', 'clicking a file picks it for Download', await files.locator('#download').innerText());
+      await files.click('#download');
+      const saved = await poll(() => files.locator('.row .state').first().innerText().catch(() => ''), (t) => t.startsWith('Saved'), 10_000);
+      const landedFile = join(profile, 'Downloads', 'IMG_2026 été.jpg');
+      const bytes = (() => {
+        try {
+          return readFileSync(landedFile);
+        } catch {
+          return undefined;
+        }
+      })();
+      check(saved.startsWith('Saved') && bytes?.equals(phonePhoto) === true, 'Download brings the photo into the folder for phone files, byte for byte, and the row says Saved', saved.replace(/\s+/g, ' '));
+      await files.locator('.row').first().click();
+      for (const name of THEME_NAMES) {
+        await pickTheme(app, page, name);
+        await poll(() => files.evaluate(() => document.documentElement.dataset.theme ?? 'none'), (t) => t === themeId(name), 3000);
+        await measureContrast(`${name}: the Phone files window`, async () => (await files.evaluate(CONTRAST_WALK)) as Measured[]);
+        await files.screenshot({ path: join(verify, `04f-phone-files-${themeId(name)}.png`) });
+      }
+      await pickTheme(app, page, 'Match system');
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('/renderer/phone-files.html'))?.minimize());
+      const reopenMenuCount = (await menus(app)).length;
+      await page.locator('#phone').click();
+      await poll(() => menus(app), (all) => all.length > reopenMenuCount, 5000);
+      await clickMenuItem(app, 'Browse phone files…');
+      const restored = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
+        .find((w) => w.webContents.getURL().endsWith('/renderer/phone-files.html'))?.isMinimized() === false);
+      check(restored, 'opening Phone files again restores the minimized window');
+
+      smsPhone.share(undefined);
+      smsPhone.frames.splice(0, smsPhone.frames.length, ...smsPhone.frames.filter((frame) => frame.t !== 'fetch'));
+      await files.click('#download');
+      const pending = await smsPhone.next('fetch');
+      smsPhone.send({ t: 'replyResult', id: pending.id, ok: true, error: null });
+      smsPhone.close();
+      await poll(() => files.locator('#empty-title').innerText(), (t) => t.includes("isn't connected"), 5000);
+      const awayPrevented = await files.evaluate(() => !window.dispatchEvent(new KeyboardEvent('keydown', { key: 'A', ctrlKey: true, cancelable: true })));
+      check(!awayPrevented && await files.locator('#download').isDisabled(), 'the file window leaves Ctrl+A alone and disables downloads while the phone is away');
+      smsPhone = await connectPaired(syncPort, deviceId);
+      smsPhone.send({ t: 'battery', level: 12, charging: false });
+      smsPhone.share(fakeFolders());
+      const interrupted = await poll(() => files.locator('.row .state').first().innerText().catch(() => ''), (t) => t.includes('phone disconnected'), 5000);
+      check(interrupted.includes('phone disconnected'), 'an acknowledged download reports link loss when the phone comes back', interrupted);
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('/renderer/phone-files.html'))?.close());
+      await poll(async () => files.isClosed(), Boolean, 5000);
+    }
+    smsPhone.share(undefined);
     await inService(app, 'inbox', `document.querySelector('.row[data-key="sms|0|s:mum"]').click(); 1`, true);
     await smsPhone.next('read');
     check((await poll(() => tabState(page, 'inbox'), (t) => t === ':', 5000)) === ':', 'reading every text clears the Texts count');
@@ -1189,6 +1359,26 @@ async function run(profile: string): Promise<void> {
     await poll(() => inService<boolean>(app, 'inbox', `!!document.querySelector('.notice-item[data-unread][data-key="sms|0|s:36679"]')`), Boolean, 5000);
     await inService(app, 'inbox', `document.querySelector('.notices-body .quiet').click(); 1`, true);
     check((await smsPhone.next('read')).key === 'sms|0|s:36679', 'Mark all read marks each unread notice read on the phone');
+    // Actionable text notification: a verification code adds a Copy button that writes the clipboard without echoing to the phone.
+    const codeNotice = nextAppEvent<{ serviceId: string; kind?: string; shown: boolean }>(app, 'kainos-notification');
+    const netflix = { ...conversation('sms|0|s:netflix', 'Netflix', [{ id: 'nf1', text: 'Your Netflix verification code is 482913.', timeMs: Date.now() }], 0), sender: 'service' as const };
+    smsPhone.send({ t: 'conversation', conversation: netflix });
+    const codeNoticeEvent = await codeNotice;
+    check(codeNoticeEvent.serviceId === 'inbox' && codeNoticeEvent.kind === 'text' && codeNoticeEvent.shown, 'a text with a verification code raises a text notification', JSON.stringify(codeNoticeEvent));
+    const codeBusNote = await poll(async () => bus!.notifications.find((n) => n.summary === 'Netflix'), Boolean, 5000);
+    const copyActionIndex = codeBusNote?.actions.indexOf('Copy 482 913') ?? -1;
+    check(copyActionIndex > 0, 'a verification text notification includes a Copy <code> action button', JSON.stringify(codeBusNote?.actions));
+    await app.evaluate(({ clipboard }) => clipboard.writeText('before-copy-action'));
+    const clipsBeforeCopy = smsPhone.frames.filter((f) => f.t === 'clip').length;
+    if (copyActionIndex > 0 && codeBusNote) {
+      bus!.serverCommand(`action ${codeBusNote.id} ${codeBusNote.actions[copyActionIndex - 1]}`);
+    } else {
+      await app.evaluate(() => ((globalThis as Record<string, unknown>).__kainosLast as { notification: Electron.Notification }).notification.emit('action', { actionIndex: 0 }));
+    }
+    const copiedFromNotice = await poll(() => app.evaluate(({ clipboard }) => clipboard.readText()), (text) => text === '482913', 3000);
+    await sleep(300);
+    const clipsAfterCopy = smsPhone.frames.filter((f) => f.t === 'clip').length;
+    check(copiedFromNotice === '482913' && clipsAfterCopy === clipsBeforeCopy, 'the Copy action puts the code on the clipboard without echoing it back to the phone', `${copiedFromNotice} clips:${clipsBeforeCopy}->${clipsAfterCopy}`);
     await inService(app, 'inbox', `document.querySelector('.seg [data-tab="people"]').click(); 1`, true);
 
     // Calls: what rings on the phone rings here; Answer, End and Call reach the phone.
@@ -1206,9 +1396,22 @@ async function run(profile: string): Promise<void> {
     const away = { ...ringing, id: 'call-0' };
     smsPhone.send({ t: 'call', call: { ...away, number: null, name: null, key: null } });
     await poll(async () => bus?.notifications.find((n) => n.summary === 'Unknown number is calling'), Boolean, 5000);
+    smsPhone.send({ t: 'call', call: { ...away, number: null, key: null } });
+    const namedNote = await poll(async () => bus?.notifications.find((n) => n.summary === 'Mum is calling'), Boolean, 5000);
+    check(namedNote !== undefined && !namedNote.actions.includes('Decline and text…') && ringWindow() === undefined, 'a ringing call with a name but no number shows a notification with no texting action');
     smsPhone.send({ t: 'call', call: away });
-    const awayNote = await poll(async () => bus?.notifications.find((n) => n.summary === 'Mum is calling'), Boolean, 5000);
-    check(awayNote !== undefined && ringWindow() === undefined, 'away from Kainos Talk, a ringing call is a notification and opens no window', awayNote?.summary ?? 'none');
+    const awayNote = await poll(async () => bus?.notifications.find((n) => n.summary === 'Mum is calling' && n.id !== namedNote?.id), Boolean, 5000);
+    const textAction = awayNote?.actions.indexOf('Decline and text…') ?? -1;
+    check(textAction > 0 && awayNote?.actions.includes('Answer') === true && awayNote.actions.includes('Decline'), 'the notification adds its third action when the number arrives for the same caller', JSON.stringify(awayNote?.actions));
+    if (awayNote && textAction > 0) {
+      await tab(page, 'whatsapp').click();
+      bus!.serverCommand(`action ${awayNote.id} ${awayNote.actions[textAction - 1]}`);
+      const decline = await smsPhone.next('hangUp');
+      check(decline.call === away.id && decline.phase === 'ringing', 'the notification’s third action declines the ringing call', JSON.stringify(decline));
+      smsPhone.send({ t: 'replyResult', id: decline.id, ok: true, error: null });
+      const threadFocused = () => inService<boolean>(app, 'inbox', `document.querySelector('.thread-head h1')?.textContent === 'Mum' && document.activeElement?.matches('.composer textarea')`);
+      check(await poll(threadFocused, Boolean, 5000) && (await activeTab(page)) === 'inbox', 'Decline and text opens the existing conversation with the composer focused');
+    }
     smsPhone.send({ t: 'call', call: null });
     check(await poll(async () => awayNote !== undefined && bus!.closed.includes(awayNote.id), Boolean, 3000), '... which goes once the call stops ringing');
     const notesBefore = bus?.notifications.length ?? 0;
@@ -1219,9 +1422,11 @@ async function run(profile: string): Promise<void> {
     const ringText = async () => (await ringWindow()?.evaluate(() => document.querySelector('main')?.innerText ?? '').catch(() => '')) ?? '';
     const unnamed = await poll(ringText, (t) => /Unknown number/.test(t), 5000);
     check(/Unknown number/.test(unnamed), 'a ringing call opens the incoming-call window', unnamed.replace(/\s+/g, ' '));
+    const declineTextShown = () => ringWindow()?.evaluate(() => !(document.getElementById('decline-text') as HTMLButtonElement).hidden).catch(() => undefined);
+    check((await declineTextShown()) === false, '... with no Decline and text for a call with no number');
     smsPhone.send({ t: 'call', call: ringing });
     const named = await poll(ringText, (t) => /Mum/.test(t), 5000);
-    check(/^Mum\s+\+33 6 12 34 56 78 is calling your phone\s+Decline\s+Answer/.test(named), '... which names the caller once the phone knows them, with Decline and Answer', named.replace(/\s+/g, ' '));
+    check(/^Mum\s+\+33 6 12 34 56 78 is calling your phone\s+Decline\s+Answer\s+Decline and text…/.test(named), '... which names the caller once the phone knows them, with Decline, Answer and Decline and text', named.replace(/\s+/g, ' '));
     const ringPlace = await app.evaluate(({ BrowserWindow, screen }) => {
       const ring = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('/renderer/call-popup.html'))!;
       const b = ring.getBounds();
@@ -1259,11 +1464,121 @@ async function run(profile: string): Promise<void> {
     }
     await pickTheme(app, page, 'Match system');
     await screenshot(app, '04k-call-active');
+
+    // The phone's call follows to the other tabs: a strip with who, the clock and End call.
+    const stripView = () =>
+      app.evaluate(({ BaseWindow }) => {
+        const view = BaseWindow.getAllWindows().find((w) => w.contentView.children.length > 0)!.contentView.children.find((v) => (v as Electron.WebContentsView).webContents.getURL().endsWith('/call-strip.html')) as Electron.WebContentsView;
+        return { visible: view.getVisible(), bounds: view.getBounds() };
+      });
+    const inStrip = <T>(code: string, gesture = false) =>
+      app.evaluate(
+        ({ BaseWindow }, { code, gesture }) =>
+          (BaseWindow.getAllWindows().find((w) => w.contentView.children.length > 0)!.contentView.children.find((v) => (v as Electron.WebContentsView).webContents.getURL().endsWith('/call-strip.html')) as Electron.WebContentsView).webContents.executeJavaScript(code, gesture),
+        { code, gesture },
+      ) as Promise<T>;
+    check(!(await stripView()).visible, 'on Texts the phone’s call is in the call bar, with no strip over it');
+    await tab(page, 'whatsapp').click();
+    const otherReady = await poll(() => status(page, 'whatsapp'), (s) => s === 'ready', 30_000);
+    if (otherReady !== 'ready') skip('the phone-call strip over another tab', `WhatsApp is ${otherReady}, and the strip shows over a page that loaded`);
+    else {
+      const stripText = () => inStrip<string>(`document.querySelector('#phone:not([hidden])')?.innerText.replace(/\\s+/g, ' ').trim() ?? ''`);
+      const shownStrip = await poll(stripText, (t) => /^Mum 1:\d\d End call$/.test(t), 5000);
+      const placed = await stripView();
+      const pageBox = await viewBounds(app, 'whatsapp');
+      check(/^Mum 1:\d\d End call$/.test(shownStrip), 'on another tab, a live phone call shows who is calling, the clock, and End call', shownStrip);
+      check(placed.visible && placed.bounds.height === 40 && pageBox.y === placed.bounds.y + 40 && pageBox.x === placed.bounds.x, '... at the top of the tab, the page below it', `${JSON.stringify(placed.bounds)} page ${JSON.stringify(pageBox)}`);
+      const clockAt = async () => (await inStrip<string>(`document.querySelector('#clock').textContent`)) ?? '';
+      const before = await clockAt();
+      const after = await poll(clockAt, (t) => t !== before, 3000);
+      check(after !== before, '... whose clock runs', `${before} -> ${after}`);
+      for (const name of THEME_NAMES) {
+        await pickTheme(app, page, name);
+        await poll(() => inStrip<string>(`document.documentElement.dataset.theme ?? 'none'`), (t) => t === themeId(name), 3000);
+        await measureContrast(`${name}: the phone-call strip`, () => inStrip<Measured[]>(CONTRAST_WALK));
+        await screenshot(app, `04n-call-strip-${themeId(name)}`);
+      }
+      await pickTheme(app, page, 'Match system');
+      await sendKey(app, 'whatsapp', 'F6');
+      const stripFocus = () => inStrip<string>(`document.activeElement?.id ?? ''`);
+      check((await poll(stripFocus, (id) => id === 'who', 3000)) === 'who', 'F6 enters the call strip on its first control');
+      await sendKey(app, 'strip', 'Tab');
+      const endFocus = await inStrip<{ focused: boolean; outline: string; ink: string }>(`(() => {
+        const end = document.querySelector('#end');
+        const css = getComputedStyle(end);
+        return { focused: end.matches(':focus-visible'), outline: css.outlineColor, ink: css.color };
+      })()`);
+      check(endFocus.focused && endFocus.outline === endFocus.ink, 'End call has a visible keyboard focus ring in the alert ink', JSON.stringify(endFocus));
+      await screenshot(app, '04n-call-strip-end-focused');
+      await sendKey(app, 'strip', 'F6');
+      check((await poll(() => dockFocus(page), (index) => index === nth('whatsapp'), 5000)) === nth('whatsapp'), 'F6 moves from the call strip to the active tab in the dock');
+      const stripHangUp = smsPhone.next('hangUp');
+      await inStrip(`document.querySelector('#end').click(); 1`, true);
+      const hungUp = await stripHangUp;
+      check(hungUp.call === 'call-1' && hungUp.phase === 'active', 'End call in the strip asks the phone to hang up that call', JSON.stringify(hungUp));
+      smsPhone.send({ t: 'replyResult', id: hungUp.id, ok: false, error: 'call not found' });
+      const refusedEnd = await poll(stripText, (t) => /didn’t do that/.test(t), 5000);
+      check(/Your phone didn’t do that: call not found\./.test(refusedEnd), '... and says so in the strip when the phone refuses', refusedEnd);
+      await inStrip(`document.querySelector('#who').click(); 1`, true);
+      check((await poll(() => activeTab(page), (id) => id === 'inbox', 3000)) === 'inbox', 'clicking who is on the call opens Texts');
+      check((await poll(async () => (await stripView()).visible, (v) => !v, 3000)) === false, '... where the strip makes way for the call bar');
+      check(await poll(() => inStrip<boolean>(`['who', 'clock', 'note'].every((id) => document.getElementById(id).textContent === '')`), Boolean, 3000), '... and the hidden strip clears the caller, clock and note');
+      await tab(page, 'messenger').click();
+      const messengerReady = await poll(() => status(page, 'messenger'), (value) => value === 'ready', 5000);
+      if (messengerReady !== 'ready') skip('a phone call and web call share the strip', `Messenger is ${messengerReady}`);
+      else {
+        await inService(app, 'messenger', `window.smokeWebCall = window.open('about:blank'); 1`, true);
+        const webAction = () => inStrip<string>(`document.querySelector('#web:not([hidden]) #action')?.textContent ?? ''`);
+        check((await poll(webAction, (label) => label === 'Back to chats', 5000)) === 'Back to chats' && /Mum.*End call/.test(await stripText()), 'the strip shows both the phone controls and the web call switch');
+        await inStrip(`document.getElementById('web').click(); 1`, true);
+        check((await poll(webAction, (label) => label === 'Back to call', 5000)) === 'Back to call', '... and switches the web call back to chats');
+        await inService(app, 'messenger', `window.smokeWebCall?.close(); 1`, true);
+        check((await poll(webAction, (label) => label === '', 5000)) === '' && /Mum/.test(await stripText()), 'closing the web call leaves the phone controls in place');
+      }
+      await tab(page, 'inbox').click();
+    }
+    if ((await activeTab(page)) !== 'inbox') await tab(page, 'inbox').click();
     await inService(app, 'inbox', `document.querySelector('.call-end').click(); 1`, true);
     const hangUp = await smsPhone.next('hangUp');
     smsPhone.send({ t: 'replyResult', id: hangUp.id, ok: true, error: null });
     smsPhone.send({ t: 'call', call: null });
     check((await poll(bar, (t) => t === '', 5000)) === '', 'End call asks the phone to hang up, and the bar goes once the call ends');
+
+    // Decline and text: declines, then once the phone did, Texts opens to write to the caller.
+    await mainWindowIs('focus');
+    const stranger = liveCall('call-2', 'ringing');
+    smsPhone.send({ t: 'call', call: stranger });
+    await poll(ringText, (t) => /\+33 6 98 76 54 32/.test(t), 5000);
+    check((await declineTextShown()) === true, 'a ringing call from a number has Decline and text in the incoming-call window');
+    const newTo = () => inService<{ to: string; body: boolean }>(app, 'inbox', `({ to: document.querySelector('#new-to')?.value ?? '', body: document.activeElement?.id === 'new-body' })`);
+    const declined = smsPhone.next('hangUp');
+    await ringWindow()!.click('#decline-text');
+    const declineFrame = await declined;
+    check(declineFrame.call === 'call-2' && declineFrame.phase === 'ringing', 'Decline and text declines the call', JSON.stringify(declineFrame));
+    await sleep(300);
+    check((await newTo()).to !== stranger.number, '... and opens nothing before the phone says it declined', JSON.stringify(await newTo()));
+    smsPhone.send({ t: 'replyResult', id: declineFrame.id, ok: true, error: null });
+    smsPhone.send({ t: 'call', call: null });
+    const written = await poll(newTo, (n) => n.to === stranger.number && n.body, 5000);
+    check(written.to === stranger.number && written.body && (await activeTab(page)) === 'inbox', '... then opens New text with the number, the cursor in the message box', JSON.stringify(written));
+    await screenshot(app, '04p-declined-and-texting');
+
+    // A refused decline (another call on, say) opens nothing, and the window says why.
+    await tab(page, 'whatsapp').click();
+    await poll(() => activeTab(page), (id) => id === 'whatsapp', 3000);
+    const refusedCall = liveCall('call-3', 'ringing', { number: '+33 6 44 55 66 77' });
+    smsPhone.send({ t: 'call', call: refusedCall });
+    await poll(ringText, (t) => /\+33 6 44 55 66 77/.test(t), 5000);
+    const refusing = smsPhone.next('hangUp');
+    await ringWindow()!.click('#decline-text');
+    const refusedFrame = await refusing;
+    smsPhone.send({ t: 'replyResult', id: refusedFrame.id, ok: false, error: 'another call is on' });
+    const refusal = await poll(ringText, (t) => /didn’t do that/.test(t), 5000);
+    await sleep(500);
+    check(/Your phone didn’t do that: another call is on\./.test(refusal) && (await activeTab(page)) === 'whatsapp' && (await newTo()).to !== refusedCall.number, 'a refused Decline and text opens nothing, and the incoming-call window says why', `${refusal.replace(/\s+/g, ' ')} tab ${await activeTab(page)}`);
+    smsPhone.send({ t: 'call', call: null });
+    await poll(async () => ringWindow() === undefined, Boolean, 3000);
+    await tab(page, 'inbox').click();
 
     await inService(app, 'inbox', `document.querySelector('.seg [data-tab="calls"]').click(); 1`, true);
     const callList = await poll(() => inService<string>(app, 'inbox', `document.querySelector('.call-rows').innerText`), (t) => /Missed call/.test(t), 5000);
@@ -1304,6 +1619,200 @@ async function run(profile: string): Promise<void> {
     const dialByKey = await smsPhone.next('dial');
     check(dialByKey.key === 'sms|0|s:mum' && dialByKey.number === null, "Call in a conversation's header dials that conversation's number", JSON.stringify(dialByKey));
     smsPhone.send({ t: 'replyResult', id: dialByKey.id, ok: true, error: null });
+
+    // Missed-call notifications: only recent new misses notify, with Call back and Text back.
+    check(!bus!.notifications.some((n) => n.summary.startsWith('Missed call')), 'earlier old missed and answered calls raised no missed-call notification');
+    const missedNow = Date.now();
+    const recentUnknownMiss = callEntry('miss-new', 'missed', { number: '+33 6 44 55 66 77', name: null, key: null, timeMs: missedNow - 10_000 });
+    const oldMiss = callEntry('miss-old', 'missed', { number: '+33 6 00 00 00 01', name: null, key: null, timeMs: missedNow - 2 * 3_600_000 });
+    const declinedCall = callEntry('dec-new', 'declined', { number: '+33 6 00 00 00 02', name: null, key: null, timeMs: missedNow - 5_000 });
+    const missedEventPromise = nextAppEvent<{ serviceId: string; kind?: string; callId?: string; shown: boolean }>(app, 'kainos-notification');
+    smsPhone.send({ t: 'callLog', calls: [declinedCall, recentUnknownMiss, oldMiss] });
+    const missedEvent = await missedEventPromise;
+    check(
+      missedEvent.serviceId === 'inbox' && missedEvent.kind === 'missed-call' && missedEvent.callId === 'miss-new' && missedEvent.shown,
+      'a recent missed call raises a missed-call notification',
+      JSON.stringify(missedEvent),
+    );
+    const missedBusNote = await poll(async () => bus!.notifications.find((n) => n.summary === 'Missed call from +33 6 44 55 66 77'), Boolean, 5000);
+    const hasCallBack = (missedBusNote?.actions.indexOf('Call back') ?? -1) > 0;
+    const hasTextBack = (missedBusNote?.actions.indexOf('Text back') ?? -1) > 0;
+    check(hasCallBack && hasTextBack, '... with Call back and Text back action buttons', JSON.stringify(missedBusNote?.actions));
+    // Re-sending the same log and old entries raises no second notification.
+    smsPhone.send({ t: 'callLog', calls: [declinedCall, recentUnknownMiss, oldMiss] });
+    await sleep(500);
+    const missedCount = bus!.notifications.filter((n) => n.summary.startsWith('Missed call')).length;
+    check(missedCount === 1, 'old, declined and repeated call-log entries raise no extra missed-call notification', `count ${missedCount}`);
+    // Call back dials that number; Text back prefills New text; clicking opens Calls.
+    await app.evaluate(() => ((globalThis as Record<string, unknown>).__kainosLast as { notification: Electron.Notification }).notification.emit('action', { actionIndex: 0 }));
+    const callBackDial = await smsPhone.next('dial');
+    check(callBackDial.number === '+33 6 44 55 66 77' && callBackDial.key === null, 'Call back dials the missed caller', JSON.stringify(callBackDial));
+    const callBackForm = await poll(() => inService<string>(app, 'inbox', `document.querySelector('#dial-to')?.value ?? ''`), (v) => v === '+33 6 44 55 66 77', 5000);
+    check(callBackForm === '+33 6 44 55 66 77', '... and opens Texts on the call form with that number, where a refused call says why', callBackForm);
+    smsPhone.send({ t: 'replyResult', id: callBackDial.id, ok: true, error: null });
+    await app.evaluate(() => ((globalThis as Record<string, unknown>).__kainosLast as { notification: Electron.Notification }).notification.emit('action', { actionIndex: 1 }));
+    const prefilledNewText = await poll(() => inService<string>(app, 'inbox', `document.querySelector('#new-to')?.value ?? ''`), (v) => v === '+33 6 44 55 66 77', 5000);
+    check(prefilledNewText === '+33 6 44 55 66 77', 'Text back for a caller with no conversation opens New text with their number filled in', prefilledNewText);
+    await app.evaluate(() => ((globalThis as Record<string, unknown>).__kainosLast as { notification: Electron.Notification }).notification.emit('click'));
+    const callsTabShown = await poll(() => inService<string>(app, 'inbox', `document.querySelector('.texts')?.dataset.tab ?? ''`), (t) => t === 'calls', 5000);
+    check(callsTabShown === 'calls', 'clicking a missed-call notification opens Texts on the Calls list', callsTabShown);
+    // A missed call with an existing conversation opens that conversation on Text back; a hidden number gets no buttons.
+    const mumMissEvent = nextAppEvent<{ serviceId: string; kind?: string; callId?: string; shown: boolean }>(app, 'kainos-notification');
+    const mumMiss = callEntry('miss-mum', 'missed', { number: '+33 6 12 34 56 78', name: 'Mum', key: 'sms|0|s:mum', timeMs: Date.now() });
+    smsPhone.send({ t: 'callLog', calls: [mumMiss, recentUnknownMiss] });
+    await mumMissEvent;
+    const mumMissNote = await poll(async () => bus!.notifications.find((n) => n.summary === 'Missed call from Mum'), Boolean, 5000);
+    check(mumMissNote !== undefined && mumMissNote.actions.includes('Call back') && mumMissNote.actions.includes('Text back'), 'a missed call from a saved contact names them and shows both actions', JSON.stringify(mumMissNote));
+    await app.evaluate(() => ((globalThis as Record<string, unknown>).__kainosLast as { notification: Electron.Notification }).notification.emit('action', { actionIndex: 1 }));
+    const mumOpened = await poll(() => inService<string>(app, 'inbox', `document.querySelector('.thread-head h1')?.textContent ?? ''`), (h) => h === 'Mum', 5000);
+    check(mumOpened === 'Mum', 'Text back for a caller with a conversation opens that conversation', mumOpened);
+    const hiddenMissEvent = nextAppEvent<{ serviceId: string; kind?: string; callId?: string; shown: boolean }>(app, 'kainos-notification');
+    smsPhone.send({ t: 'callLog', calls: [callEntry('miss-hidden', 'missed', { number: null, name: null, key: null, timeMs: Date.now() }), mumMiss] });
+    await hiddenMissEvent;
+    const hiddenNote = await poll(async () => bus!.notifications.find((n) => n.summary === 'Missed call from a hidden number'), Boolean, 5000);
+    check(hiddenNote !== undefined && !hiddenNote.actions.includes('Call back') && !hiddenNote.actions.includes('Text back'), 'a missed call with no number gets no action buttons', JSON.stringify(hiddenNote));
+    await inService(app, 'inbox', `document.querySelector('.seg [data-tab="people"]').click(); 1`, true);
+
+    // Contacts: New text's To takes a name, searched on the phone; picking a number fills it in.
+    const contacts = [
+      { name: 'Marie Dupont', numbers: [{ number: '06 12 34 56 78', label: 'Mobile' }, { number: '+33 1 23 45 67 89', label: 'Work' }] },
+      { name: 'Marc Été', numbers: [{ number: '+33612345679', label: null }] },
+      { name: 'Paul Martin', numbers: [{ number: '0700000000', label: 'Home' }] },
+    ];
+    smsPhone.contacts(contacts);
+    const typeTo = (value: string, field: 'new-to' | 'dial-to' = 'new-to') =>
+      inService(app, 'inbox', `(() => { const to = document.querySelector('#${field}'); to.focus(); to.value = ${JSON.stringify(value)}; to.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`, true);
+    const pressInTo = (key: string, field: 'new-to' | 'dial-to' = 'new-to') =>
+      inService(app, 'inbox', `document.querySelector('#${field}').dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true, cancelable: true })); 1`);
+    const picks = () => inService<string[]>(app, 'inbox', `[...document.querySelectorAll('#new-to-picks:not([hidden]) [role=option]')].map((o) => o.innerText.replace(/\\s+/g, ' ').trim())`);
+    await inService(app, 'inbox', `document.querySelector('.new-text').click(); 1`, true);
+    await poll(() => inService<boolean>(app, 'inbox', `!!document.querySelector('#new-to')`), Boolean, 3000);
+    const toPlaceholder = await inService<string>(app, 'inbox', `document.querySelector('#new-to').placeholder`);
+    check(toPlaceholder === 'Name or number', "with a phone that searches its contacts, New text's To asks for a name or number", toPlaceholder);
+    const toDescription = () => inService<string | null>(app, 'inbox', `document.querySelector('#new-to').getAttribute('aria-describedby')`);
+    check((await toDescription()) === null, 'the number field has no description when neither the contact name nor permission hint is shown');
+    await typeTo('mar');
+    const listed = await poll(picks, (list) => list.length === 4, 5000);
+    check(
+      JSON.stringify(listed) === JSON.stringify(['Marc Été +33612345679', 'Marie Dupont Mobile 06 12 34 56 78', 'Marie Dupont Work +33 1 23 45 67 89', 'Paul Martin Home 0700000000']),
+      'typing a name lists the matching contacts, each number on its own line with its label',
+      JSON.stringify(listed),
+    );
+    check((await inService<string>(app, 'inbox', `document.querySelector('#new-to').getAttribute('aria-expanded')`)) === 'true', '... as an open combobox');
+    await pressInTo('ArrowDown');
+    await pressInTo('ArrowDown');
+    const activeOption = await inService<string>(app, 'inbox', `document.getElementById(document.querySelector('#new-to').getAttribute('aria-activedescendant'))?.innerText.replace(/\\s+/g, ' ') ?? ''`);
+    check(/Marie Dupont Mobile/.test(activeOption), 'the arrow keys move through the list', activeOption);
+    await screenshot(app, '04m-contacts-listed');
+    await pressInTo('Enter');
+    const chosen = await poll(
+      () => inService<{ to: string; name: string; open: boolean; body: boolean }>(app, 'inbox', `({ to: document.querySelector('#new-to').value, name: document.querySelector('#new-to-picked').textContent, open: !document.querySelector('#new-to-picks').hidden, body: document.activeElement?.id === 'new-body' })`),
+      (v) => v.to !== 'mar',
+      3000,
+    );
+    check(chosen.to === '06 12 34 56 78' && chosen.name === 'Marie Dupont' && !chosen.open && chosen.body, 'Enter picks that number, shows whose it is beside the field and moves on to the text', JSON.stringify(chosen));
+    check((await toDescription()) === 'new-to-picked', 'the picked name describes the number field');
+    await screenshot(app, '04n-contacts-picked');
+    await inService(app, 'inbox', `(() => { const b = document.querySelector('#new-body'); b.value = 'See you at 8'; b.dispatchEvent(new Event('input', { bubbles: true })); b.form.requestSubmit(); return 1; })()`, true);
+    const sentToContact = await smsPhone.next('send');
+    check(sentToContact.to === '06 12 34 56 78' && sentToContact.text === 'See you at 8', 'the text goes to the number picked', JSON.stringify(sentToContact));
+    smsPhone.send({ t: 'replyResult', id: sentToContact.id, ok: true, error: null });
+    await typeTo('06 12 34 56 7');
+    await poll(picks, (list) => list.length === 2, 5000);
+    const edited = await inService<string>(app, 'inbox', `document.querySelector('#new-to-picked').textContent`);
+    check(edited === '', 'editing the number takes the name away', edited);
+    await pressInTo('Escape');
+    check((await picks()).length === 0, 'Escape closes the list');
+    smsPhone.contacts('contacts not allowed');
+    await typeTo('paul');
+    const hint = await poll(() => inService<string>(app, 'inbox', `(() => { const h = document.querySelector('#new-to-hint'); return h.hidden ? '' : h.textContent; })()`), (t) => t !== '', 5000);
+    check(/allow contacts/.test(hint) && (await picks()).length === 0, 'a phone without the Contacts permission lists nothing, and a hint says to allow it', hint);
+    check((await toDescription()) === 'new-to-hint', 'the permission hint describes the number field when visible');
+    await typeTo('');
+
+    // The dial form keeps focus after a pick, so it can expose stale options and pending searches.
+    smsPhone.contacts(contacts);
+    smsPhone.send({ t: 'callLog', calls: [
+      { id: 'contact-prefill', kind: 'missed', number: '+33 6 98 76 54 32', name: null, key: null, timeMs: Date.now(), seconds: 0 },
+    ] });
+    await inService(app, 'inbox', `
+      document.querySelector('.seg [data-tab="calls"]').click();
+      document.querySelector('.new-text').click();
+      1
+    `, true);
+    const dialPicker = () => inService<{ value: string; expanded: boolean; count: number; active: string | null }>(app, 'inbox', `({
+      value: document.querySelector('#dial-to').value,
+      expanded: !document.querySelector('#dial-to-picks').hidden,
+      count: document.querySelector('#dial-to-picks').childElementCount,
+      active: document.querySelector('#dial-to').getAttribute('aria-activedescendant'),
+    })`);
+    const searchDial = async () => {
+      await typeTo('mar', 'dial-to');
+      return poll(dialPicker, (picker) => picker.expanded && picker.count === 4, 5000);
+    };
+    await searchDial();
+    await pressInTo('ArrowDown', 'dial-to');
+    const pasted = await inService<{ value: string; accepted: boolean; active: string | null }>(app, 'inbox', `(() => {
+      const to = document.querySelector('#dial-to');
+      to.value = '+33 6 99 88 77 66';
+      to.dispatchEvent(new InputEvent('input', { inputType: 'insertFromPaste', bubbles: true }));
+      const accepted = to.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      return { value: to.value, accepted, active: to.getAttribute('aria-activedescendant') };
+    })()`, true);
+    check(pasted.value === '+33 6 99 88 77 66' && pasted.accepted && pasted.active === null, 'pasting over a highlighted option lets Enter submit the pasted number', JSON.stringify(pasted));
+
+    await searchDial();
+    smsPhone.contacts(undefined);
+    await inService(app, 'inbox', `(() => {
+      const to = document.querySelector('#dial-to');
+      to.value = 'ma';
+      to.dispatchEvent(new Event('input', { bubbles: true }));
+      const option = document.querySelector('#dial-to-picks [role=option]');
+      option.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      option.click();
+      return 1;
+    })()`, true);
+    await pressInTo('ArrowDown', 'dial-to');
+    const dialPick = await dialPicker();
+    check(dialPick.value === '+33612345679' && !dialPick.expanded && dialPick.count === 0, 'picking in Call a number removes the old options and ArrowDown cannot reopen them', JSON.stringify(dialPick));
+    await sleep(400);
+    check(!smsPhone.frames.some((frame) => frame.t === 'findContacts' && frame.query === 'ma'), 'picking during the debounce cancels the pending phone search');
+
+    smsPhone.contacts(contacts);
+    await searchDial();
+    await inService(app, 'inbox', `document.querySelector('.call-rows .row[data-call="contact-prefill"]').click(); 1`, true);
+    await pressInTo('ArrowDown', 'dial-to');
+    const otherNumber = await dialPicker();
+    check(otherNumber.value === '+33 6 98 76 54 32' && !otherNumber.expanded && otherNumber.count === 0, 'a number prefilled from the call log clears the previous contact options', JSON.stringify(otherNumber));
+
+    await searchDial();
+    await inService(app, 'inbox', `document.querySelector('#dial-to').form.requestSubmit(); 1`, true);
+    const rejectedName = await inService<string>(app, 'inbox', `document.querySelector('.new-form .composer-note').textContent`);
+    check(!(await dialPicker()).expanded && /Type a phone number/.test(rejectedName), 'submitting an unhighlighted list closes it and exposes the number error', rejectedName);
+
+    smsPhone.contacts(undefined);
+    await inService(app, 'inbox', `(() => {
+      const to = document.querySelector('#dial-to');
+      to.value = 'marc';
+      to.dispatchEvent(new Event('input', { bubbles: true }));
+      to.blur();
+      return 1;
+    })()`, true);
+    await sleep(400);
+    check(!smsPhone.frames.some((frame) => frame.t === 'findContacts' && frame.query === 'marc'), 'leaving the number field during the debounce cancels the pending phone search');
+    await typeTo('mar', 'dial-to');
+    let pendingSearch = await smsPhone.next('findContacts');
+    while (pendingSearch.query !== 'mar') pendingSearch = await smsPhone.next('findContacts');
+    await inService(app, 'inbox', `(() => {
+      const to = document.querySelector('#dial-to');
+      to.blur();
+      to.focus();
+      return 1;
+    })()`, true);
+    smsPhone.send({ t: 'contactsResult', id: pendingSearch.id, ok: true, error: null, contacts });
+    await sleep(400);
+    const refocused = await dialPicker();
+    check(pendingSearch.query === 'mar' && !refocused.expanded && refocused.count === 0, 'leaving and returning to the number field discards a late phone reply', JSON.stringify(refocused));
     await inService(app, 'inbox', `document.querySelector('.seg [data-tab="people"]').click(); 1`, true);
 
     // Unread counts come from page titles.
@@ -1335,8 +1844,17 @@ async function run(profile: string): Promise<void> {
     await inService(app, 'whatsapp', `new Notification('Own'); 1`);
     const ownShown = await own;
     check(ownShown.serviceId === 'whatsapp' && !ownShown.muted && ownShown.shown, "with the phone connected, a website's own notification is shown", JSON.stringify(ownShown));
-    smsPhone?.close();
+    await tab(page, 'whatsapp').click();
+    const canTestCallDrop = (await status(page, 'whatsapp')) === 'ready';
+    if (canTestCallDrop) {
+      smsPhone.send({ t: 'call', call: { ...ringing, id: 'call-disconnect', phase: 'active', sinceMs: Date.now() } });
+      check(await poll(async () => (await stripView()).visible, Boolean, 5000), 'the call strip is visible before the phone link drops');
+    } else skip('hiding the call strip on disconnect', 'WhatsApp did not load');
+    smsPhone.close();
     smsPhone = undefined;
+    if (canTestCallDrop) {
+      check(!(await poll(async () => (await stripView()).visible, (visible) => !visible, 5000)), 'the call strip hides when the phone link drops');
+    }
     await poll(() => inService<string>(app, 'inbox', 'document.body.innerText'), (t) => /not connected/.test(t), 5000);
     check((await poll(() => tabState(page, 'inbox'), (t) => t === 'offline:', 5000)) === 'offline:', 'with the phone gone, the Texts tab shows it is not connected');
     const offlineIsland = await page.locator('#phone').innerText();
@@ -1681,8 +2199,8 @@ async function run(profile: string): Promise<void> {
     await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Always show the dock', 5000);
     const dockOptions = await menuItems(app);
     check(
-      JSON.stringify(dockOptions) === '["Always show the dock","(Hidden services)","Choose apps…","Theme","(Send files to phone…)","Send copied text to the phone","Folder for phone files (Downloads)…"]',
-      'the Kainos mark opens the dock options: Always show the dock, Hidden services, Choose apps…, Theme, then Send files to phone… (greyed out, the phone is away), Send copied text to the phone, and the folder for phone files',
+      JSON.stringify(dockOptions) === '["Always show the dock","(Hidden services)","Choose apps…","Theme","Start at login","(Send files to phone…)","Send copied text to the phone","Folder for phone files (Downloads)…"]',
+      'the Kainos mark opens the dock options: Always show the dock, Hidden services, Choose apps…, Theme, Start at login, then Send files to phone… (greyed out, the phone is away), Send copied text to the phone, and the folder for phone files',
       JSON.stringify(dockOptions),
     );
     const themeItems = await submenuLabels(app, 'Theme');
@@ -1757,13 +2275,29 @@ async function run(profile: string): Promise<void> {
     }
 
     // The phone island: forgetting the phone is one menu away from any service.
+    smsPhone = await connectPaired(syncPort, deviceId);
+    smsPhone.share(fakeFolders());
+    await poll(() => page.locator('#phone').innerText(), (t) => /Pixel 9\s*connected/.test(t), 5000);
+    await page.locator('#phone').click();
+    await poll(() => menus(app), (all) => all.at(-1)?.labels.includes('Browse phone files…') === true, 5000);
+    await clickMenuItem(app, 'Browse phone files…');
+    const openFiles = await poll(async () => app.windows().find((w) => w.url().endsWith('/renderer/phone-files.html')), Boolean, 5000);
+    await openFiles?.locator('.row', { hasText: 'DCIM' }).click();
+    await openFiles?.locator('#current', { hasText: 'DCIM' }).waitFor();
+    smsPhone.close();
+    smsPhone = undefined;
+    await poll(() => page.locator('#phone').innerText(), (t) => t.includes('not connected'), 5000);
+
     await page.locator('#phone').click();
     await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Open Texts', 5000);
     const phoneItems = await menuItems(app);
-    check(JSON.stringify(phoneItems) === '["Open Texts","(Send files to phone…)","Connect another phone…","Forget Pixel 9…"]', 'the phone island opens Open Texts, Send files to phone… (greyed out, the phone is away) , Connect another phone… and Forget this phone', JSON.stringify(phoneItems));
+    check(JSON.stringify(phoneItems) === '["Open Texts","(Ring phone)","(Send files to phone…)","(Browse phone files…)","Connect another phone…","Forget Pixel 9…"]', 'the phone island opens Open Texts, Ring phone, Send files to phone… and Browse phone files… (greyed out, the phone is away), Connect another phone… and Forget this phone', JSON.stringify(phoneItems));
     check(await clickMenuItem(app, 'Forget'), 'the phone menu has Forget');
     check((await boxes(app)).some((b) => b.message === 'Forget Pixel 9?'), 'Forget asks first');
     check(/No phone/.test(await poll(() => page.locator('#phone').innerText(), (t) => /No phone/.test(t), 5000)), 'after Forget, the phone island says there is no phone');
+    const resetHeading = await poll(async () => await openFiles?.locator('#current').innerText(), (t) => t === 'Shared folders', 5000);
+    check(resetHeading === 'Shared folders', 'forgetting the phone returns the open Phone files window to Shared folders', resetHeading);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('/renderer/phone-files.html'))?.close());
     await page.locator('#phone').click();
     check((await poll(() => activeIndex(page), (index) => index === nth('inbox'), 3000)) === nth('inbox'), 'with no phone, the phone island opens the Texts page to connect one');
     const forgotten = await poll(() => inService<string>(app, 'inbox', 'document.body.innerText'), (t) => /Connect your phone/.test(t), 5000);
@@ -2107,7 +2641,7 @@ async function run(profile: string): Promise<void> {
       const full = (await revealDock(app, page, 'messenger'))!;
       await page.locator('#dock-options').click();
       await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Always show the dock', 5000);
-      check(JSON.stringify(await menuItems(app)) === '["Always show the dock","(Hidden services)","Choose apps…","Theme","(Send files to phone…)","Send copied text to the phone","Folder for phone files (Downloads)…"]', 'with nothing hidden, Hidden services is there but greyed out', JSON.stringify(await menuItems(app)));
+      check(JSON.stringify(await menuItems(app)) === '["Always show the dock","(Hidden services)","Choose apps…","Theme","Start at login","(Send files to phone…)","Send copied text to the phone","Folder for phone files (Downloads)…"]', 'with nothing hidden, Hidden services is there but greyed out', JSON.stringify(await menuItems(app)));
       await tab(page, 'messenger').click({ button: 'right' });
       await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Reload Messenger', 5000);
       await clickMenuItem(app, 'Hide from dock');

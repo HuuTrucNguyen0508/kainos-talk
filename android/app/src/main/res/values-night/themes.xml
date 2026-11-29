@@ -4,4 +4,6 @@
     <style name="Theme.KainosTalk" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#0E1619</item>
     </style>
+
+    <style name="Theme.KainosTalk.Dialog" parent="android:Theme.DeviceDefault.Dialog.Alert" />
 </resources>

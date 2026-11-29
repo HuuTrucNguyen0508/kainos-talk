@@ -20,8 +20,9 @@ class SaveFolder(context: Context) {
     /** The chosen folder, while this app may still write to it. */
     fun tree(): Uri? {
         val uri = prefs.getString(KEY, null)?.let(Uri::parse) ?: return null
-        val held = context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission }
-        return uri.takeIf { held }
+        val resolver = context.contentResolver
+        val grants = resolver.persistedUriPermissions
+        return uri.takeIf { it in grants.readUris() && grants.any { grant -> grant.uri == uri && grant.isWritePermission } }
     }
 
     /** The chosen folder's name; null when none was chosen or it can't be reached any more. */
@@ -37,22 +38,24 @@ class SaveFolder(context: Context) {
     fun isLost(): Boolean = prefs.contains(KEY) && name() == null
 
     /** Keeps write access to [tree] across restarts and saves files there from now on. */
-    fun choose(tree: Uri) {
-        context.contentResolver.takePersistableUriPermission(tree, FLAGS)
+    fun choose(tree: Uri) = synchronized(FOLDER_GRANTS_LOCK) {
         val old = prefs.getString(KEY, null)?.let(Uri::parse)
+        SharedFolders(context).discardRevokedShares()
+        context.contentResolver.takePersistableUriPermission(tree, FLAGS)
         prefs.edit().putString(KEY, tree.toString()).commit()
         if (old != null && old != tree) release(old)
     }
 
     /** Saves files to Downloads again. */
-    fun useDownloads() {
+    fun useDownloads() = synchronized(FOLDER_GRANTS_LOCK) {
         val old = prefs.getString(KEY, null)?.let(Uri::parse)
         prefs.edit().remove(KEY).commit()
         if (old != null) release(old)
     }
 
     private fun release(tree: Uri) {
-        runCatching { context.contentResolver.releasePersistableUriPermission(tree, FLAGS) }
+        val flags = if (SharedFolders(context).isShared(tree)) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else FLAGS
+        runCatching { context.contentResolver.releasePersistableUriPermission(tree, flags) }
     }
 
     companion object {

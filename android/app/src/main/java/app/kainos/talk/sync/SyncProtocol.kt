@@ -20,9 +20,20 @@ object SyncProtocol {
      *    connection on a frame type it does not know, so both apps update together.
      * 6: clipboard sync, shared text/links, and two-way file transfers (`clip`, `shareText`,
      *    `fileOffer`, `fileChunk`, `fileEnd`, `fileResult`, `fileCancel`).
+     * 7: pairing nonce commitment (`pair` commit + `pairNonce`), version range and capabilities
+     *    (`hello.caps`, `welcome.v`/`caps`), additive unknown frames, `battery`, and `ring`.
      */
-    const val VERSION = 6
+    const val MIN_VERSION = 7
+    const val VERSION = 7
     const val PORT = 48090
+
+    const val CAP_BATTERY = "battery"
+    const val CAP_RING = "ring"
+    const val CAP_FILES = "files"
+    const val CAP_CONTACTS = "contacts"
+    val PHONE_CAPS: List<String> = listOf(CAP_BATTERY, CAP_RING, CAP_FILES, CAP_CONTACTS)
+    const val MAX_CAPS = 20
+    const val MAX_CAP_LENGTH = 40
 
     /** mDNS service type of a PC running Kainos Talk. */
     const val SERVICE_TYPE = "_kainos-talk._tcp."
@@ -44,10 +55,24 @@ object SyncProtocol {
     const val MAX_CHUNK_BYTES = 262_144 // 256 KiB
     const val MAX_CHUNK_BASE64 = 349_528 // ceil(262_144 / 3) * 4
 
+    /** Phone file browsing limits (`files` capability). */
+    const val MAX_BROWSE_REF = 1000
+    const val MAX_BROWSE_ENTRIES = 500
+    const val MAX_BROWSE_ERROR = 100
+
+    /** Contact search limits (`contacts` capability). */
+    const val MAX_CONTACTS = 20
+    const val MAX_CONTACT_NAME = 200
+    const val MAX_CONTACT_NUMBERS = 10
+    const val MAX_CONTACT_NUMBER = 40
+    const val MAX_CONTACT_LABEL = 40
+    const val MAX_CONTACTS_QUERY = 100
+    const val MAX_CONTACTS_ERROR = 200
+
     /**
-     * The 6-digit code both screens show while pairing. It covers both devices' certificates, so
-     * a device in the middle (with certificates of its own) makes the two codes differ, unless it
-     * picks the last nonce by trying about a million: no side commits to its nonce first.
+     * The 6-digit code both screens show while pairing. It covers both devices' certificates and
+     * nonces; the phone commits to its nonce with [commit] before learning the PC's, so a device
+     * in the middle cannot steer either code.
      */
     fun pairingCode(pcFingerprint: String, phoneFingerprint: String, phoneNonce: String, pcNonce: String): String {
         val digest = sha256("${pcFingerprint.uppercase()}:${phoneFingerprint.uppercase()}:$phoneNonce:$pcNonce".toByteArray(Charsets.UTF_8))
@@ -55,6 +80,9 @@ object SyncProtocol {
             ((digest[2].toLong() and 0xFF) shl 8) or (digest[3].toLong() and 0xFF)
         return (first % 1_000_000).toString().padStart(6, '0')
     }
+
+    /** Lower-case hex SHA-256 of [nonce]'s UTF-8 bytes, sent in `pair` before the PC picks its nonce. */
+    fun commit(nonce: String): String = sha256(nonce.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
     /**
      * What the PC holds of a conversation: the first 8 bytes of the SHA-256 of the frame
@@ -112,12 +140,20 @@ object SyncProtocol {
 
     // --- Frames this phone sends ---
 
-    fun pair(device: String, nonce: String): String = frame("pair") { put("v", VERSION); put("device", device.take(100)); put("nonce", nonce) }
+    fun pair(device: String, commit: String): String =
+        jsonObject("t" to "pair", "v" to VERSION, "device" to device.take(100), "commit" to commit)
 
-    fun hello(deviceId: String): String = frame("hello") { put("v", VERSION); put("deviceId", deviceId) }
+    fun pairNonce(nonce: String): String = jsonObject("t" to "pairNonce", "nonce" to nonce)
+
+    fun hello(deviceId: String, caps: List<String> = PHONE_CAPS): String =
+        jsonObject("t" to "hello", "v" to VERSION, "deviceId" to deviceId, "caps" to caps)
 
     /** The user saw the same code on both screens. */
     fun pairConfirm(): String = frame("pairConfirm") {}
+
+    /** Phone battery state: percentage 0..100 and whether it is charging. */
+    fun battery(level: Int, charging: Boolean): String =
+        jsonObject("t" to "battery", "level" to level.coerceIn(0, 100), "charging" to charging)
 
     fun conversation(c: SyncConversation): String = frame("conversation") {
         put(
@@ -215,8 +251,13 @@ object SyncProtocol {
     fun shareText(text: String): String = jsonObject("t" to "shareText", "text" to text)
 
     /** Announces a file transfer; chunks follow, then [fileEnd]. */
-    fun fileOffer(id: String, name: String, size: Long, mime: String?): String =
-        jsonObject("t" to "fileOffer", "id" to id, "name" to name, "size" to size, "mime" to mime)
+    fun fileOffer(id: String, name: String, size: Long, mime: String?, fetch: String? = null): String {
+        val fields = listOf("t" to "fileOffer", "id" to id, "name" to name, "size" to size, "mime" to mime)
+        return jsonObject(*(if (fetch == null) fields else fields + ("fetch" to fetch)).toTypedArray())
+    }
+
+    fun fetchFailed(id: String, error: String): String =
+        jsonObject("t" to "fetchFailed", "id" to id, "error" to error.take(MAX_FILE_ERROR))
 
     /** Next bytes of an open file transfer, encoded as base64. */
     fun fileChunk(id: String, data: String): String = jsonObject("t" to "fileChunk", "id" to id, "data" to data)
@@ -237,6 +278,70 @@ object SyncProtocol {
     /** Stops an in-flight file transfer in either direction. */
     fun fileCancel(id: String): String = jsonObject("t" to "fileCancel", "id" to id)
 
+    /** Result of a PC `browse` request: shared folders or one folder's children, or an error. */
+    fun browseResult(id: String, result: BrowseResult): String = jsonObject(
+        "t" to "browseResult",
+        "id" to id,
+        "ok" to result.ok,
+        "error" to if (result.ok) null else (result.error?.take(MAX_BROWSE_ERROR) ?: "failed"),
+        "path" to if (result.ok) result.path else emptyList<String>(),
+        "parent" to if (result.ok) result.parent else null,
+        "entries" to if (result.ok) {
+            result.entries.take(MAX_BROWSE_ENTRIES).map { e ->
+                JsonFields(
+                    "ref" to e.ref.take(MAX_BROWSE_REF),
+                    "name" to e.name,
+                    "dir" to e.dir,
+                    "size" to if (e.dir) null else e.size?.takeIf { it in 0L..9_007_199_254_740_991L },
+                    "mtimeMs" to e.mtimeMs?.takeIf { it in 0L..8_640_000_000_000_000L },
+                    "mime" to if (e.dir) null else e.mime?.take(MAX_MIME),
+                )
+            }
+        } else {
+            emptyList<JsonFields>()
+        },
+        "total" to if (result.ok) result.total.coerceAtLeast(0) else 0,
+    )
+
+    /** Result of a PC `findContacts` request: matching contacts or a short plain error. */
+    fun contactsResult(id: String, result: ContactsResult): String {
+        val safeContacts = if (result.ok) {
+            result.contacts.mapNotNull { contact ->
+                val name = truncateText(contact.name, MAX_CONTACT_NAME)
+                if (name.isEmpty()) return@mapNotNull null
+                val numbers = contact.numbers.mapNotNull number@{ entry ->
+                    val number = entry.number
+                    if (number.length !in 1..MAX_CONTACT_NUMBER || number.isBlank()) return@number null
+                    val label = entry.label?.let { truncateText(it, MAX_CONTACT_LABEL) }?.takeIf { it.isNotEmpty() }
+                    JsonFields("number" to number, "label" to label)
+                }.take(MAX_CONTACT_NUMBERS)
+                if (numbers.isEmpty()) return@mapNotNull null
+                JsonFields("name" to name, "numbers" to numbers)
+            }.take(MAX_CONTACTS)
+        } else {
+            emptyList()
+        }
+        val error = if (result.ok) {
+            null
+        } else {
+            result.error?.let { truncateText(it, MAX_CONTACTS_ERROR) }?.takeIf { it.isNotEmpty() } ?: "failed"
+        }
+        return jsonObject(
+            "t" to "contactsResult",
+            "id" to id,
+            "ok" to result.ok,
+            "error" to error,
+            "contacts" to safeContacts,
+        )
+    }
+
+    /** Truncates [value] to at most [max] UTF-16 code units without splitting a trailing surrogate pair. */
+    internal fun truncateText(value: String, max: Int): String {
+        if (value.length <= max) return value
+        val end = if (max > 0 && value[max - 1].isHighSurrogate()) max - 1 else max
+        return value.substring(0, end)
+    }
+
     /**
      * Turns an untrusted offered filename into a safe single file name before collision numbering:
      * keeps only what follows the last `/` or `\`, drops control characters, trims spaces, and
@@ -252,22 +357,41 @@ object SyncProtocol {
 
     private inline fun frame(type: String, fill: JSONObject.() -> Unit): String = JSONObject().put("t", type).apply(fill).toString()
 
-    /** Deterministic flat JSON object preserving key order and leaving `/` unescaped. */
+    private class JsonFields(vararg val fields: Pair<String, Any?>)
+
+    /** Deterministic JSON object preserving key order and leaving `/` unescaped. */
     private fun jsonObject(vararg fields: Pair<String, Any?>): String = buildString {
+        appendJsonObject(fields)
+    }
+
+    private fun StringBuilder.appendJsonObject(fields: Array<out Pair<String, Any?>>) {
         append('{')
         fields.forEachIndexed { index, (key, value) ->
             if (index > 0) append(',')
             appendJsonString(key)
             append(':')
-            when (value) {
-                null -> append("null")
-                is Boolean -> append(if (value) "true" else "false")
-                is Int, is Long -> append(value.toString())
-                is String -> appendJsonString(value)
-                else -> error("unsupported JSON field type: ${value.javaClass.name}")
-            }
+            appendJsonValue(value)
         }
         append('}')
+    }
+
+    private fun StringBuilder.appendJsonValue(value: Any?) {
+        when (value) {
+            null -> append("null")
+            is Boolean -> append(if (value) "true" else "false")
+            is Int, is Long -> append(value.toString())
+            is String -> appendJsonString(value)
+            is JsonFields -> appendJsonObject(value.fields)
+            is List<*> -> {
+                append('[')
+                value.forEachIndexed { index, item ->
+                    if (index > 0) append(',')
+                    appendJsonValue(item)
+                }
+                append(']')
+            }
+            else -> error("unsupported JSON field type: ${value.javaClass.name}")
+        }
     }
 
     private fun StringBuilder.appendJsonString(value: String) {
@@ -305,11 +429,16 @@ object SyncProtocol {
             }
             return n.takeIf { it in range }
         }
-        return when (o.optString("t")) {
+        val type = o.opt("t") as? String ?: return null
+        return when (type) {
             "pairCode" -> text("nonce", 100)?.let { PcFrame.PairCode(it) }
             "paired" -> text("deviceId", 100)?.let { PcFrame.Paired(it) }
             "pairRefused" -> PcFrame.PairRefused
-            "welcome" -> PcFrame.Welcome(text("name", 200) ?: "", held(o.optJSONObject("conversations")), tailnet(o.optJSONArray("tailnet")))
+            "welcome" -> {
+                val version = if (!o.has("v")) 6 else wholeLong("v", 1L..Int.MAX_VALUE.toLong())?.toInt() ?: return null
+                val caps = parseCaps(o) ?: return null
+                PcFrame.Welcome(text("name", 200) ?: "", held(o.optJSONObject("conversations")), tailnet(o.optJSONArray("tailnet")), version, caps)
+            }
             "denied" -> PcFrame.Denied(text("reason", 200) ?: "")
             "reply" -> {
                 val id = text("id", 100)
@@ -351,7 +480,9 @@ object SyncProtocol {
                 val hasMime = o.has("mime")
                 val mime = if (hasMime && o.isNull("mime")) null else text("mime", MAX_MIME)
                 val mimeValid = hasMime && (o.isNull("mime") || mime != null)
-                if (id != null && name != null && size != null && mimeValid) PcFrame.FileOffer(id, name, size, mime) else null
+                val fetch = text("fetch", MAX_TRANSFER_ID)?.takeIf { it.isNotEmpty() }
+                if (o.has("fetch") && fetch == null) return null
+                if (id != null && name != null && size != null && mimeValid) PcFrame.FileOffer(id, name, size, mime, fetch) else null
             }
             "fileChunk" -> {
                 val id = text("id", MAX_TRANSFER_ID)?.takeIf { it.isNotEmpty() }
@@ -372,8 +503,47 @@ object SyncProtocol {
                 if (id != null && ok != null && errorValid) PcFrame.FileResult(id, ok, error) else null
             }
             "fileCancel" -> text("id", MAX_TRANSFER_ID)?.takeIf { it.isNotEmpty() }?.let { PcFrame.FileCancel(it) }
-            else -> null
+            "ring" -> text("id", 100)?.takeIf { it.isNotEmpty() }?.let { PcFrame.Ring(it) }
+            "browse" -> {
+                val id = text("id", MAX_TRANSFER_ID)?.takeIf { it.isNotEmpty() }
+                val hasRef = o.has("ref")
+                val ref = if (hasRef && o.isNull("ref")) null else text("ref", MAX_BROWSE_REF)?.takeIf { it.isNotEmpty() }
+                val refValid = hasRef && (o.isNull("ref") || ref != null)
+                val offset = wholeLong("offset", 0L..Int.MAX_VALUE.toLong())?.toInt()
+                if (id != null && refValid && offset != null) PcFrame.Browse(id, ref, offset) else null
+            }
+            "fetch" -> {
+                val id = text("id", MAX_TRANSFER_ID)?.takeIf { it.isNotEmpty() }
+                val ref = text("ref", MAX_BROWSE_REF)?.takeIf { it.isNotEmpty() }
+                if (id != null && ref != null) PcFrame.Fetch(id, ref) else null
+            }
+            "findContacts" -> {
+                val id = text("id", MAX_TRANSFER_ID)?.takeIf { it.isNotEmpty() }
+                val query = text("query", MAX_CONTACTS_QUERY)?.takeIf { q ->
+                    q.any { !it.isWhitespace() && !Character.isSpaceChar(it) }
+                }
+                if (id != null && query != null) PcFrame.FindContacts(id, query) else null
+            }
+            // These frame types are valid only from the phone to the PC.
+            "hello", "pair", "pairNonce", "pairConfirm", "battery", "conversation", "removed",
+            "replyResult", "pong", "call", "callLog", "image", "shareText", "browseResult", "fetchFailed",
+            "contactsResult" -> null
+            else -> PcFrame.Unknown(type)
         }
+    }
+
+    /** Optional capability list from a welcome: up to [MAX_CAPS] strings, each 1..[MAX_CAP_LENGTH] chars. */
+    private fun parseCaps(o: JSONObject): Set<String>? {
+        if (!o.has("caps")) return emptySet()
+        val a = o.opt("caps") as? JSONArray ?: return null
+        if (a.length() > MAX_CAPS) return null
+        val result = LinkedHashSet<String>(a.length())
+        for (i in 0 until a.length()) {
+            val item = a.opt(i) as? String ?: return null
+            if (item.isEmpty() || item.length > MAX_CAP_LENGTH) return null
+            result.add(item)
+        }
+        return result
     }
 
     /** The PC's Tailscale addresses from a welcome; anything that isn't one is left out. */
@@ -436,15 +606,24 @@ object PhoneNumbers {
 }
 
 sealed interface PcFrame {
+    data class Unknown(val type: String) : PcFrame
     data class PairCode(val nonce: String) : PcFrame
     data class Paired(val deviceId: String) : PcFrame
     data object PairRefused : PcFrame
     /**
      * The PC accepted this phone. [conversations] is what it still holds from an earlier
      * connection: each key with the [SyncProtocol.frameHash] of the frame it holds.
+     * [tailnet]: the PC's Tailscale addresses, tried when it isn't on this phone's Wi-Fi.
+     * [v]: the PC's protocol version (missing in pre-7 welcomes, parsed as 6).
+     * [caps]: optional features the PC supports in protocol 7+.
      */
-    /** [tailnet]: the PC's Tailscale addresses, tried when it isn't on this phone's Wi-Fi. An older PC sends none. */
-    data class Welcome(val name: String, val conversations: Map<String, String> = emptyMap(), val tailnet: List<String> = emptyList()) : PcFrame
+    data class Welcome(
+        val name: String,
+        val conversations: Map<String, String> = emptyMap(),
+        val tailnet: List<String> = emptyList(),
+        val v: Int = 6,
+        val caps: Set<String> = emptySet(),
+    ) : PcFrame
     data class Denied(val reason: String) : PcFrame
     data class Reply(val id: String, val key: String, val text: String) : PcFrame
     data class Read(val key: String) : PcFrame
@@ -472,7 +651,7 @@ sealed interface PcFrame {
     data class Clip(val text: String) : PcFrame
 
     /** The PC is about to stream a file. */
-    data class FileOffer(val id: String, val name: String, val size: Long, val mime: String?) : PcFrame
+    data class FileOffer(val id: String, val name: String, val size: Long, val mime: String?, val fetch: String? = null) : PcFrame
 
     /** Next base64-encoded chunk of the open file transfer. */
     data class FileChunk(val id: String, val data: String) : PcFrame
@@ -485,6 +664,66 @@ sealed interface PcFrame {
 
     /** The PC stopped a transfer in flight. */
     data class FileCancel(val id: String) : PcFrame
+
+    /** The PC asked the phone to ring loudly so the user can find it. */
+    data class Ring(val id: String) : PcFrame
+
+    /** The PC asked to list shared folders ([ref] null) or one folder's children from [offset]. */
+    data class Browse(val id: String, val ref: String?, val offset: Int) : PcFrame
+
+    /** The PC asked to download the file at [ref] over the normal phone-to-PC file transfer. */
+    data class Fetch(val id: String, val ref: String) : PcFrame
+
+    /** The PC asked to search the phone's contacts by name, nickname, or number. */
+    data class FindContacts(val id: String, val query: String) : PcFrame
+}
+
+/** One phone number belonging to a contact returned in a `contactsResult` frame. */
+data class ContactNumber(
+    val number: String,
+    val label: String? = null,
+)
+
+/** One contact returned in a `contactsResult` frame. */
+data class ContactEntry(
+    val name: String,
+    val numbers: List<ContactNumber>,
+)
+
+/** Payload of a `contactsResult` frame: either matching contacts or a short plain error. */
+data class ContactsResult(
+    val ok: Boolean,
+    val error: String? = null,
+    val contacts: List<ContactEntry> = emptyList(),
+) {
+    companion object {
+        fun ok(contacts: List<ContactEntry>): ContactsResult = ContactsResult(ok = true, contacts = contacts)
+        fun error(message: String): ContactsResult = ContactsResult(ok = false, error = message)
+    }
+}
+
+/** One entry returned inside a `browseResult` frame. */
+data class BrowseEntry(
+    val ref: String,
+    val name: String,
+    val dir: Boolean,
+    val size: Long?,
+    val mtimeMs: Long?,
+    val mime: String?,
+)
+
+/** Payload of a `browseResult` frame: either a folder listing or a short plain error. */
+data class BrowseResult(
+    val ok: Boolean,
+    val error: String? = null,
+    val path: List<String> = emptyList(),
+    val parent: String? = null,
+    val entries: List<BrowseEntry> = emptyList(),
+    val total: Int = 0,
+) {
+    companion object {
+        fun error(message: String): BrowseResult = BrowseResult(ok = false, error = message)
+    }
 }
 
 /** Android tells a normal app only ringing and off the hook, so a call placed is active at once. */

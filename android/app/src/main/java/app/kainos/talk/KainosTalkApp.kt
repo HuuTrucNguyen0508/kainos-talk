@@ -20,6 +20,7 @@ import app.kainos.talk.hub.SmsAwareHub
 import app.kainos.talk.sync.DeviceIdentity
 import app.kainos.talk.sync.KeystoreIdentity
 import app.kainos.talk.sync.PhoneCalls
+import app.kainos.talk.sync.PhoneRinger
 import app.kainos.talk.sync.SmsInbox
 import app.kainos.talk.sync.SyncClient
 import kotlinx.coroutines.CoroutineScope
@@ -28,6 +29,11 @@ import kotlinx.coroutines.SupervisorJob
 
 open class KainosTalkApp : Application() {
     val graph: AppGraph by lazy { AppGraph(this, watchedPackages(), deviceIdentity()) }
+
+    override fun onCreate() {
+        super.onCreate()
+        PhoneRinger.restoreAlarmVolume(this)
+    }
 
     /** The SMS apps whose notifications are read. The instrumented test adds its fake sender. */
     protected open fun watchedPackages(): Set<String> = smsPackages(Telephony.Sms.getDefaultSmsPackage(this))
@@ -74,8 +80,11 @@ class AppGraph(context: Context, watched: Set<String>, identity: DeviceIdentity 
     /** The phone's calls, for the PC: what rings, and its buttons. */
     val calls = PhoneCalls(appContext, sms, scope)
 
+    /** Rings the phone loudly when the PC asks to find it. */
+    val ringer = PhoneRinger(appContext, scope)
+
     /** SMS sync with the paired PC; it runs whenever the app's process does. */
-    val sync = SyncClient(appContext, hub, sms, scope, identity = identity, pictures = { id -> images.load(id) ?: sms.image(id) }, calls = calls).also { it.start() }
+    val sync = SyncClient(appContext, hub, sms, scope, identity = identity, pictures = { id -> images.load(id) ?: sms.image(id) }, calls = calls, ringer = ringer).also { it.start() }
 }
 
 fun Context.talkGraph(): AppGraph = (applicationContext as KainosTalkApp).graph

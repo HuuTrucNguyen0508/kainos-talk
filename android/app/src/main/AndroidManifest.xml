@@ -24,6 +24,11 @@
     <!-- Asked for only from Connect to PC: a notification to open files sent from the computer.
          Files still save to Downloads without it. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Short-lived foreground service while Ring phone plays the alarm sound with screen off. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Restore alarm volumes below the minimum Android allows without this permission. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <queries>
         <!-- SMS apps stay visible: their notifications point at pictures (RCS photos) in their own
@@ -80,6 +85,7 @@
 
         <activity
             android:name=".ui.ClipboardSendActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|fontScale|locale|layoutDirection|uiMode"
             android:excludeFromRecents="true"
             android:exported="false"
             android:noHistory="true"
@@ -109,5 +115,14 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <service
+            android:name=".sync.RingService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <receiver
+            android:name=".sync.StopRingReceiver"
+            android:exported="false" />
     </application>
 </manifest>

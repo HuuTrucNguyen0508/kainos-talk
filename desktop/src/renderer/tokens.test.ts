@@ -7,6 +7,7 @@ import { SYSTEM_THEME, THEMES, type ThemeId } from '../shared/theme.ts';
 
 const css = readFileSync(new URL('./tokens.css', import.meta.url), 'utf8');
 const inboxCss = readFileSync(new URL('./inbox.css', import.meta.url), 'utf8');
+const filesCss = readFileSync(new URL('./phone-files.css', import.meta.url), 'utf8');
 
 /** Every innermost rule: its selector and its declarations by property. */
 const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => ({
@@ -57,6 +58,11 @@ test('the Texts page still paints hover and the lightbox from the tokens this te
   assert.match(inboxCss, /\.lightbox::backdrop \{\s*background: var\(--scrim\);/);
 });
 
+test('the Phone files window paints its hovered and picked rows from the tokens this test measures', () => {
+  assert.match(filesCss, /\.row:hover \{\s*background: color-mix\(in srgb, var\(--surface\) 50%, var\(--rail\)\);/);
+  assert.match(filesCss, /\.row\[aria-selected='true'\] \{\s*background: var\(--raised\);\s*box-shadow: inset 3px 0 0 var\(--accent\);/);
+});
+
 test('every theme reaches 4.5:1 for text and 3:1 for controls and marks', () => {
   for (const theme of THEMES) {
     const props = themeBlock(theme.id);
@@ -84,10 +90,21 @@ test('every theme reaches 4.5:1 for text and 3:1 for controls and marks', () => 
       ['Copy on the code chip', token('accent'), token('chip')],
       ['alert on island', token('alert'), token('rail')],
       ['alert on page', token('alert'), token('surface')],
+      ['alert on the call bar (call sound, a failed action)', token('alert'), token('well')],
       ['alert badge icon', token('alert-ink'), token('alert')],
+      ['battery level on the hovered phone island', token('ink-soft'), token('well')],
+      ['low battery on the phone island', token('alert'), token('rail')],
+      ['low battery on the hovered phone island', token('alert'), token('well')],
+      ['call strip: caller name', token('ink'), token('strip')],
+      ['call strip: clock', token('ink-soft'), token('strip')],
+      ['call strip: a failed End call', token('alert'), token('strip')],
       ['disconnected bar text', token('ink'), token('alert-wash')],
       ['disconnected bar hint', token('ink-soft'), token('alert-wash')],
       ['lightbox fallback text (white photo)', rgb('#ffffff'), scrim],
+      ['Phone files: saved download on a picked row', token('accent'), token('raised')],
+      ['Phone files: saved download on a hovered row', token('accent'), hover],
+      ['Phone files: failed download on a picked row', token('alert'), token('raised')],
+      ['Phone files: failed download on a hovered row', token('alert'), hover],
     ];
     const marks: [string, number[], number[]][] = [
       ['field border on page', token('outline'), token('surface')],
@@ -96,7 +113,15 @@ test('every theme reaches 4.5:1 for text and 3:1 for controls and marks', () => 
       ['unread pill on island', token('unread'), token('rail')],
       ['unread pill by the active tab', token('unread'), token('well')],
       ['focus ring and selection bar on pane', token('accent'), token('rail')],
+      ['quiet button border on pane', token('outline'), token('rail')],
+      ['quiet button border on the call bar', token('outline'), token('well')],
+      ['lamp on the call strip', token('accent'), token('strip')],
+      ['active tab bar with icons only', token('accent'), token('well')],
       ['Kainos mark on island', token('mark'), token('rail')],
+      ['charging battery and bolt on the phone island', token('accent'), token('rail')],
+      ['charging battery and bolt on the hovered phone island', token('accent'), token('well')],
+      ['Phone files: pick box on a hovered row', token('outline'), hover],
+      ['Phone files: selection bar and filled pick box on a picked row', token('accent'), token('raised')],
     ];
     for (const [use, fg, bg] of text) assert.ok(ratio(fg, bg) >= 4.5, `${theme.name}: ${use} ${ratio(fg, bg).toFixed(2)}:1`);
     for (const [use, fg, bg] of marks) assert.ok(ratio(fg, bg) >= 3, `${theme.name}: ${use} ${ratio(fg, bg).toFixed(2)}:1`);

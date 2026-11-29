@@ -2,7 +2,7 @@ import { BaseWindow, Menu, powerMonitor, clipboard, type MenuItemConstructorOpti
 import { realpathSync, statSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { basename, dirname, join, parse, relative, sep } from 'node:path';
-import { Channel, parseDockIndex, parseDockSize, parseMenuPoint, type DockFrame, type DockSize, type MenuPoint, type Snapshot } from '../shared/ipc.ts';
+import { Channel, type CallStripState, parseDockIndex, parseDockSize, parseMenuPoint, type DockFrame, type DockSize, type MenuPoint, type Snapshot } from '../shared/ipc.ts';
 import { parsePagePointer, type PagePointer } from '../shared/dock-edge.ts';
 import { moveService, successor, visibleServices } from '../shared/dock-order.ts';
 import { SERVICES, canHibernate, defaultAwayMode, findService, partitionFor, type AwayMode } from '../shared/services.ts';
@@ -20,10 +20,13 @@ import { startClipboardSync, systemClipboard, type ClipboardSync } from './clipb
 import { startMediaPause } from './media-pause.ts';
 import { CLI_DOWNLOAD, DRIVE_FOLDER, findCli, formatBytes, inside, sizeUpTo, outcomeDetails, outcomeKind, outcomeLabel, startDriveBackup, type BackupOutcome, type OutcomeKind } from './drive-backup.ts';
 import { openAppsPage, type AppsPage } from './apps-page.ts';
-import { IMAGE_SCHEME, MAX_SMS_TEXT, SmsChannel, isCopyableCode } from '../shared/sms.ts';
+import { IMAGE_SCHEME, MAX_SMS_TEXT, SmsChannel, isCopyableCode, isPhoneNumber } from '../shared/sms.ts';
+import { findCode, groupCode } from '../shared/code.ts';
+import { isContactQuery, type CallEntry, type ContactsResult, type LiveCall } from '../shared/sync-protocol.ts';
 import { THEMES, resolveTheme, type ThemeChoice } from '../shared/theme.ts';
 import { CLOUDFLARE_GUIDE, LOCAL_GUIDE, STREAMROOM_ID, parseServer, serverChoices, serverLabel, thisPc, withCurrent, withLocalPort, withServers, withoutServer, type StreamroomServers } from '../shared/streamroom.ts';
 import { askServerAddress, type ServerDialogMode } from './server-dialog.ts';
+import { createPhoneFiles } from './phone-files.ts';
 import { createCallPopup } from './call-popup.ts';
 import { callTab } from './call-tab.ts';
 import { connectHyprland, watchHyprland } from './hyprland.ts';
@@ -138,15 +141,26 @@ async function start(): Promise<void> {
   callStrip.setVisible(false);
   callStrip.webContents.on('will-navigate', (event) => event.preventDefault());
   callStrip.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  /** Last told to the call strip; a reloaded strip page starts on 'call', as does a new call. */
-  let sentShowing: 'call' | 'chats' | undefined;
-  callStrip.webContents.on('did-finish-load', () => (sentShowing = undefined));
+  /** Last told to the call strip, as JSON; a reloaded strip page starts empty. */
+  let sentStrip: string | undefined;
+  callStrip.webContents.on('did-finish-load', () => {
+    sentStrip = undefined;
+    if (runtimesReady) layout();
+  });
+  const fromStrip = (event: IpcMainEvent) => event.sender === callStrip.webContents;
   ipcMain.on(Channel.callToggle, (event) => {
-    if (event.sender !== callStrip.webContents) return;
+    if (!fromStrip(event)) return;
     const runtime = runtimeById(state.activeServiceId);
     if (!runtime?.call()) return;
     runtime.setCallInFront(!runtime.callInFront());
     shownContents(runtime)?.focus();
+  });
+  // The phone's call, from the strip over another tab.
+  ipcMain.on(Channel.callHangUp, (event) => {
+    if (fromStrip(event) && sms?.state().call?.phase === 'active') sms.hangUp();
+  });
+  ipcMain.on(Channel.callOpenTexts, (event) => {
+    if (fromStrip(event)) showOnTab('inbox');
   });
 
   /** Set once every service runtime exists; callbacks that arrive earlier have nothing to update. */
@@ -171,20 +185,101 @@ async function start(): Promise<void> {
   // before the service views, so the page's first request finds it ready. A change from the phone
   // can come before the views exist; the page asks for the state once it loads.
   const smsView = () => (runtimesReady ? runtimes.find((runtime) => runtime.service.localPage === 'inbox')?.view()?.webContents : undefined);
-  /** Shows a desktop notification for a new text; a click opens that conversation. */
-  function notifyFromInbox(key: string, title: string, body: string): void {
+  /** Shows a desktop notification for a new text; a click opens that conversation, and a code gets a Copy button. */
+  function notifyFromInbox(key: string, title: string, text: string): void {
     const muted = state.mutedServiceIds.includes('inbox');
     if (muted || !Notification.isSupported()) {
-      app.emit('kainos-notification', { serviceId: 'inbox', muted, notification: undefined });
+      app.emit('kainos-notification', { serviceId: 'inbox', kind: 'text', muted, notification: undefined });
       return;
     }
-    const notification = new Notification({ title, body, icon: icons.plain });
+    const code = findCode(text);
+    const body = text || 'Picture or attachment';
+    const notification = new Notification({
+      title,
+      body,
+      icon: icons.plain,
+      ...(code ? { actions: [{ type: 'button', text: `Copy ${groupCode(code)}` }] } : {}),
+    });
     notification.on('click', () => {
       showOnTab('inbox');
       smsView()?.send(SmsChannel.openKey, key);
     });
+    if (code) {
+      notification.on('action', ({ actionIndex }) => {
+        if (actionIndex === 0) toClipboard(code);
+      });
+    }
     notification.show();
-    app.emit('kainos-notification', { serviceId: 'inbox', muted, notification });
+    app.emit('kainos-notification', { serviceId: 'inbox', kind: 'text', muted, notification });
+  }
+  /** Shows a desktop notification for a recent missed call; a click opens Calls, and a numbered call gets Call back and Text back. */
+  function notifyMissedCall(entry: CallEntry): void {
+    const muted = state.mutedServiceIds.includes('inbox');
+    if (muted || !Notification.isSupported()) {
+      app.emit('kainos-notification', { serviceId: 'inbox', kind: 'missed-call', callId: entry.id, muted, notification: undefined });
+      return;
+    }
+    const rawNumber = entry.number?.trim() || null;
+    const dialable = rawNumber !== null && isPhoneNumber(rawNumber) ? rawNumber : null;
+    const who = entry.name ?? rawNumber ?? 'a hidden number';
+    const body = entry.name && rawNumber ? rawNumber : 'Open Calls in Texts.';
+    const notification = new Notification({
+      title: `Missed call from ${who}`,
+      body,
+      icon: icons.plain,
+      ...(dialable
+        ? {
+            actions: [
+              { type: 'button', text: 'Call back' },
+              { type: 'button', text: 'Text back' },
+            ],
+          }
+        : {}),
+    });
+    notification.on('click', () => {
+      showOnTab('inbox');
+      smsView()?.send(SmsChannel.openCalls);
+    });
+    if (dialable) {
+      notification.on('action', ({ actionIndex }) => {
+        if (actionIndex === 0) {
+          // Texts opens on the call form either way: it shows the call starting, or why it can't.
+          showOnTab('inbox');
+          smsView()?.send(SmsChannel.openDial, dialable);
+          if (sms?.dial({ number: dialable })) connectCallAudio();
+        } else if (actionIndex === 1) openTextTo(dialable, entry.key);
+      });
+    }
+    notification.show();
+    app.emit('kainos-notification', { serviceId: 'inbox', kind: 'missed-call', callId: entry.id, muted, notification });
+  }
+  /** Opens Texts to write to a number: its conversation when there is one, else New text with it filled in. */
+  function openTextTo(number: string, key: string | null): void {
+    showOnTab('inbox');
+    const hasConversation = key !== null && sms?.state().conversations.some((c) => c.key === key);
+    if (hasConversation) smsView()?.send(SmsChannel.openKey, key);
+    else smsView()?.send(SmsChannel.openNewText, number);
+  }
+  /** The number to write to after declining a call; none for a hidden number. */
+  const textable = (call: LiveCall) => {
+    const number = call.number?.trim();
+    return number && isPhoneNumber(number) ? number : null;
+  };
+  /** A decline asked with Decline and text: Texts opens once the phone says it declined. */
+  let textAfterDecline: { readonly number: string; readonly key: string | null } | undefined;
+  function declineAndText(callId: string): void {
+    const call = sms?.state().call;
+    const number = call && textable(call);
+    if (call?.id !== callId || call.phase !== 'ringing' || !number) return;
+    if (sms!.hangUp()) textAfterDecline = { number, key: call.key };
+  }
+  /** Opens Texts after Decline and text, once the phone answered; a refused decline opens nothing. */
+  function followDecline(): void {
+    const action = sms?.state().callAction;
+    if (!textAfterDecline || action?.pending !== false) return;
+    const { number, key } = textAfterDecline;
+    textAfterDecline = undefined;
+    if (action.failure === null) openTextTo(number, key);
   }
   /**
    * A ringing call, unless Texts is muted. While Kainos Talk is the window in use it opens a
@@ -197,11 +292,32 @@ async function start(): Promise<void> {
   win.on('focus', () => (inUse = true));
   win.on('blur', () => (inUse = false));
   /** How the ringing call shows, chosen when it starts to ring and kept until it stops. */
-  let ringingAs: { id: string; way: 'window' } | { id: string; way: 'notification'; who: string; notification: Notification | undefined } | undefined;
-  function notifyCall(who: string): Notification | undefined {
+  let ringingAs: { id: string; way: 'window' } | { id: string; way: 'notification'; who: string; canText: boolean; notification: Notification | undefined } | undefined;
+  function notifyCall(who: string, callId: string, canText: boolean): Notification | undefined {
     if (!Notification.isSupported()) return undefined;
-    const notification = new Notification({ title: `${who} is calling`, body: 'Answer on the Texts page or on your phone.', icon: icons.plain, urgency: 'critical' });
+    // Answer and Decline work from the notification, so a call can be taken without leaving the
+    // window in use (where the daemon shows buttons; otherwise a click opens Texts).
+    const notification = new Notification({
+      title: `${who} is calling`,
+      body: 'Answer on the Texts page or on your phone.',
+      icon: icons.plain,
+      urgency: 'critical',
+      actions: [
+        { type: 'button', text: 'Answer' },
+        { type: 'button', text: 'Decline' },
+        ...(canText ? [{ type: 'button' as const, text: 'Decline and text…' }] : []),
+      ],
+    });
     notification.on('click', () => showOnTab('inbox'));
+    notification.on('action', ({ actionIndex }) => {
+      // Only while this call still rings: a late Decline must not end it once answered on the
+      // phone, nor a notification left over from an earlier call touch the next one.
+      const call = sms?.state().call;
+      if (call?.id !== callId || call.phase !== 'ringing') return;
+      if (actionIndex === 0) sms!.answer();
+      else if (actionIndex === 1) sms!.hangUp();
+      else if (actionIndex === 2) declineAndText(callId);
+    });
     notification.show();
     return notification;
   }
@@ -210,6 +326,7 @@ async function start(): Promise<void> {
     background: themeBackground,
     answer: () => sms?.answer(),
     decline: () => sms?.hangUp(),
+    declineAndText: (callId) => declineAndText(callId),
     onOpen: (contents) => (callPopupContents = contents),
     onClose: () => (callPopupContents = undefined),
   });
@@ -221,14 +338,16 @@ async function start(): Promise<void> {
       ringingAs = undefined;
     }
     if (!ringing) return callPopup.show(undefined);
-    if (!ringingAs) ringingAs = inUse ? { id: ringing.id, way: 'window' } : { id: ringing.id, way: 'notification', who: '', notification: undefined };
-    if (ringingAs.way === 'window') return callPopup.show({ call: ringing, pending: s!.callAction.pending, failure: s!.callAction.failure });
+    if (!ringingAs) ringingAs = inUse ? { id: ringing.id, way: 'window' } : { id: ringing.id, way: 'notification', who: '', canText: false, notification: undefined };
+    if (ringingAs.way === 'window') return callPopup.show({ call: ringing, textable: textable(ringing) !== null, pending: s!.callAction.pending, failure: s!.callAction.failure });
     // The caller's number and name can come after the call: the notification is shown again with them.
     const who = ringing.name ?? ringing.number ?? 'Unknown number';
-    if (who === ringingAs.who) return;
+    const canText = textable(ringing) !== null;
+    if (who === ringingAs.who && canText === ringingAs.canText) return;
     ringingAs.notification?.close();
     ringingAs.who = who;
-    ringingAs.notification = notifyCall(who);
+    ringingAs.canText = canText;
+    ringingAs.notification = notifyCall(who, ringing.id, canText);
   }
   /** The phone sync, running only while Texts is on: off, nothing listens on the network. */
   let sms: SmsSync | undefined;
@@ -239,9 +358,11 @@ async function start(): Promise<void> {
   // whenever the phone joins over the LAN, a call rings or starts, or the PC wakes up.
   const callAudio = await startCallAudio(sendSmsState);
   const connectCallAudio = () => callAudio.ensure(sms?.state().phone?.name);
-  /** What the last change showed, to connect only on a new phone link or a new call. */
-  let seen: { linked: boolean; call: string | null } = { linked: false, call: null };
+  /** What the last change showed: to connect only on a new phone link or a new call, and to tell a Ring phone that ended. */
+  let seen: { linked: boolean; call: string | null; ringing: boolean } = { linked: false, call: null, ringing: false };
   powerMonitor.on('resume', () => {
+    // The link may have died while the PC slept, and still shows as connected until a ping fails.
+    sms?.probe();
     if (sms?.state().phone?.connected) connectCallAudio();
   });
   // Music and videos on this PC pause while a call rings or is on.
@@ -259,13 +380,18 @@ async function start(): Promise<void> {
     if (onClick) notification.on('click', onClick);
     notification.show();
   }
+  /** The Phone files window, opened from the phone island. */
+  const phoneFiles = createPhoneFiles({ localDir: __dirname, background: themeBackground, icon: icons.plain, sync: () => sms });
   const toClipboard = (text: string) => (clipboardSync ? clipboardSync.apply(text) : void clipboard.writeText(text));
   let smsStarting: Promise<void> | undefined;
+  /** Missed calls already notified since Kainos started, across Texts being turned off and on. */
+  const notifiedMissed = new Set<string>();
   function startSms(): Promise<void> {
     if (sms) return Promise.resolve();
     smsStarting ??= startSmsSync({
       dir: join(app.getPath('userData'), 'sms-sync'),
       downloads: receiveFolder,
+      notifiedMissed,
       onClip: (text) => {
         toClipboard(text);
         notifyPhone(`Copied from ${phoneName()}`, 'Paste it anywhere on this PC.');
@@ -276,10 +402,17 @@ async function start(): Promise<void> {
         toClipboard(text);
         notifyPhone(`Text from ${phoneName()} copied`, text.length > 120 ? `${text.slice(0, 120)}…` : text);
       },
-      onFileReceived: (outcome) =>
-        outcome.ok
-          ? notifyPhone(`Received ${outcome.name}`, `From ${phoneName()}, in ${basename(dirname(outcome.path))}. Click to open it.`, () => void shell.openPath(outcome.path))
-          : notifyPhone(`Could not receive ${outcome.name}`, outcome.error),
+      onFileReceived: (outcome, fetch) => {
+        phoneFiles.received(outcome, fetch);
+        if (outcome.ok) notifyPhone(`Received ${outcome.name}`, `From ${phoneName()}, in ${basename(dirname(outcome.path))}. Click to open it.`, () => void shell.openPath(outcome.path));
+        else notifyPhone(`Could not receive ${outcome.name}`, outcome.error);
+      },
+      onFetchFailed: phoneFiles.fetchFailed,
+      onLinkLost: phoneFiles.linkLost,
+      onPhoneChanged: () => {
+        textAfterDecline = undefined;
+        phoneFiles.phoneChanged();
+      },
       // A new page drops the drafts and pictures it held of the phone before.
       onPaired: () => smsView()?.reloadIgnoringCache(),
       onFileSent: (outcome) =>
@@ -288,14 +421,18 @@ async function start(): Promise<void> {
       advertise: process.env.KAINOS_SYNC_MDNS !== '0',
       callAudio: () => callAudio.state(),
       onChange: () => {
+        followDecline();
         const now = sms?.state();
         const linked = now?.phone?.connected === true;
         const callId = now?.call?.id ?? null;
         if (linked && (!seen.linked || (callId !== null && callId !== seen.call))) connectCallAudio();
         const relink = linked !== seen.linked;
-        seen = { linked, call: callId };
+        const ring = now?.ringAction;
+        if (seen.ringing && ring && !ring.pending && ring.failure) notifyPhone(`${phoneName()} did not ring`, `${ring.failure[0]!.toUpperCase()}${ring.failure.slice(1)}.`);
+        seen = { linked, call: callId, ringing: ring?.pending === true };
         mediaPause.update(callId !== null);
         sendSmsState();
+        phoneFiles.update();
         showRinging();
         // The window title and tray lamp follow the inbox; the tray's Send files follows the link.
         if (runtimesReady) {
@@ -305,8 +442,9 @@ async function start(): Promise<void> {
       },
       onIncoming: (conversation, message) => {
         const who = conversation.isGroup && message.sender ? `${message.sender} in ${conversation.title}` : conversation.title;
-        notifyFromInbox(conversation.key, who, message.text || 'Picture or attachment');
+        notifyFromInbox(conversation.key, who, message.text);
       },
+      onMissedCall: notifyMissedCall,
     })
       .then(async (started) => {
         sms = started;
@@ -326,10 +464,12 @@ async function start(): Promise<void> {
     sms = undefined;
     clipboardSync?.stop();
     clipboardSync = undefined;
+    textAfterDecline = undefined;
     mediaPause.update(false);
     tray?.setContextMenu(trayMenu());
     showRinging();
     await running?.stop();
+    phoneFiles.update();
   }
   if (isOn('inbox')) await startSms();
 
@@ -505,7 +645,7 @@ async function start(): Promise<void> {
     const phone = sms?.state().phone;
     return {
       activeId: state.activeServiceId,
-      phone: phone ? { name: phone.name.slice(0, PHONE_NAME_MAX), connected: phone.connected === true } : null,
+      phone: phone ? { name: phone.name.slice(0, PHONE_NAME_MAX), connected: phone.connected === true, battery: phone.battery } : null,
       hiddenIds: state.hiddenServiceIds,
       texts: isOn('inbox'),
       // Services switched off are left out altogether: they have no tab to hide or show.
@@ -564,11 +704,15 @@ async function start(): Promise<void> {
     const activeFullscreen = active?.fullscreen() === true;
     feed({ kind: 'active', active: !state.dockAlwaysShown && !nativeActive && activeReady && !activeFullscreen });
     const placed = layoutBar({ width, height, activeReady, activeFullscreen, pinned: state.dockAlwaysShown || nativeActive, onScreen: onScreen(reveal.phase), group });
-    // While the tab on screen has a call on, the call strip sits at the top of the page's place
-    // (not over a fullscreen video), and the call or the page fills the rest.
+    // While the tab on screen has a call on, or the phone has one and the tab is not Texts (which
+    // shows it in its call bar), the call strip sits at the top of the page's place (not over a
+    // fullscreen video), and the call or the page fills the rest.
     const activeCall = activeReady && !activeFullscreen && active?.call() !== undefined;
+    const phone = sms?.state();
+    const phoneCall = activeReady && !activeFullscreen && active?.service.localPage !== 'inbox' && phone?.call?.phase === 'active' ? phone.call : undefined;
+    const stripShown = activeCall || phoneCall !== undefined;
     const area = placed.service;
-    const stripHeight = activeCall ? Math.min(CALL_STRIP_HEIGHT, area.height) : 0;
+    const stripHeight = stripShown ? Math.min(CALL_STRIP_HEIGHT, area.height) : 0;
     const below = { ...area, y: area.y + stripHeight, height: area.height - stripHeight };
     for (const runtime of runtimes) {
       const view = runtime.view();
@@ -589,11 +733,22 @@ async function start(): Promise<void> {
       native.place({ area: tabShown ? below : undefined, content: { width, height } });
     }
     callStrip.setBounds({ ...area, height: stripHeight });
-    callStrip.setVisible(activeCall);
-    const showing = active?.callInFront() ? 'call' : 'chats';
-    if (activeCall && showing !== sentShowing) {
-      sentShowing = showing;
-      callStrip.webContents.send(Channel.callShowing, showing);
+    callStrip.setVisible(stripShown);
+    const strip: CallStripState = {
+      web: activeCall ? (active?.callInFront() ? 'call' : 'chats') : null,
+      phone: phoneCall
+        ? {
+            who: phoneCall.name ?? phoneCall.number ?? 'Hidden number',
+            sinceMs: phoneCall.sinceMs,
+            pending: phone!.callAction.pending,
+            failure: phone!.callAction.failure,
+          }
+        : null,
+    };
+    const stripKey = JSON.stringify(strip);
+    if (stripKey !== sentStrip) {
+      sentStrip = stripKey;
+      callStrip.webContents.send(Channel.callStrip, strip);
     }
     // Bounds first, then the frame: the view is in place before the dock slides up into it,
     // and keeps its bounds (onScreen while leaving) until it has slid away.
@@ -1013,7 +1168,7 @@ async function start(): Promise<void> {
   }
 
   /** Kainos' own pages: the dock, the Texts page and the call strip. Service pages keep their own colours. */
-  const themedPages = () => [dockContents, smsView(), ...[...natives.keys()].map(nativePage), serverDialog, apps?.view.webContents, callStrip.webContents, callPopupContents].filter((contents): contents is WebContents => contents !== undefined && !contents.isDestroyed());
+  const themedPages = () => [dockContents, smsView(), ...[...natives.keys()].map(nativePage), serverDialog, phoneFiles.contents(), apps?.view.webContents, callStrip.webContents, callPopupContents].filter((contents): contents is WebContents => contents !== undefined && !contents.isDestroyed());
   function chooseTheme(theme: ThemeChoice): void {
     updateState({ theme }, 0);
     paintThemeBackground();
@@ -1291,6 +1446,15 @@ async function start(): Promise<void> {
     showOnTab('inbox');
   }
 
+  /** Its outcome shows only if it failed: a phone that rings says so itself. */
+  function ringPhone(): void {
+    // Its failure can come before the next change is heard (a dead link closes at once), so the
+    // ring counts as on its way from here, not from that change.
+    if (sms?.ring()) seen = { ...seen, ringing: true };
+    // The link can drop while the menu is open.
+    else if (!sms?.state().ringAction.pending) notifyPhone(`${phoneName()} did not ring`, 'The phone is not connected.');
+  }
+
   /** The phone island: a menu once a phone is paired; before that it leads to the Texts page's setup. */
   function openPhoneMenu(at: MenuPoint | undefined): void {
     const inbox = runtimes.find((runtime) => runtime.service.localPage === 'inbox')!;
@@ -1302,15 +1466,24 @@ async function start(): Promise<void> {
     const name = phone.name.slice(0, PHONE_NAME_MAX);
     Menu.buildFromTemplate([
       { label: 'Open Texts', click: () => activate(inbox.service.id) },
+      // Rings through silent and Do not disturb, for 30 seconds or until Stop on the phone.
+      { label: 'Ring phone', enabled: phone.canRing, click: ringPhone },
       sendFilesItem(),
+      // The folders the phone shares (chosen on the phone); only a phone that can share them.
+      { label: 'Browse phone files…', enabled: phone.canBrowse, click: () => phoneFiles.show() },
       { type: 'separator' },
       { label: 'Connect another phone…', click: () => void confirmConnectAnother(name) },
       { label: `Forget ${name}…`, click: () => void confirmForgetPhone(name) },
     ]).popup(menuOptions(at));
   }
 
-  /** F6: from a service page to its tab in the dock, and from the dock back into the page. */
+  /** F6 cycles through the service page, the call strip when shown, and the dock. */
   function switchPane(from: WebContents): void {
+    if (from !== dockContents && from !== callStrip.webContents && callStrip.getVisible()) {
+      callStrip.webContents.focus();
+      callStrip.webContents.send(Channel.focusCallStrip);
+      return;
+    }
     if (from !== dockContents) {
       // On screen before it takes focus; the dock page then confirms keyboard focus itself.
       revealBy({ kind: 'keyboard', focused: true });
@@ -1436,7 +1609,7 @@ async function start(): Promise<void> {
     if (fromSms(event)) sms?.forgetPhone();
   });
   ipcMain.on(SmsChannel.copyCode, (event, code: unknown) => {
-    if (fromSms(event) && isCopyableCode(code)) clipboard.writeText(code);
+    if (fromSms(event) && isCopyableCode(code)) toClipboard(code);
   });
   ipcMain.on(SmsChannel.answer, (event) => {
     if (fromSms(event)) sms?.answer();
@@ -1454,6 +1627,10 @@ async function start(): Promise<void> {
     connectCallAudio();
     if (typeof number === 'string' && number.length <= 40) sms?.dial({ number });
     else if (typeof key === 'string' && key.length <= 500) sms?.dial({ key });
+  });
+  ipcMain.handle(SmsChannel.findContacts, async (event, query: unknown): Promise<ContactsResult> => {
+    if (!fromSms(event) || typeof query !== 'string' || !isContactQuery(query.trim())) return { ok: false, error: 'invalid search' };
+    return sms ? sms.findContacts(query) : { ok: false, error: 'phone not connected' };
   });
   ipcMain.on(SmsChannel.send, (event, to: unknown, text: unknown) => {
     if (fromSms(event) && typeof to === 'string' && typeof text === 'string' && text.length <= MAX_SMS_TEXT) sms?.send(to, text);

@@ -31,12 +31,13 @@ await Promise.all([
   build({ ...node, platform: 'browser', entryPoints: [`${root}src/preload/apps.ts`], outfile: `${dist}/preload-apps.cjs` }),
   build({ ...node, platform: 'browser', entryPoints: [`${root}src/preload/call-strip.ts`], outfile: `${dist}/preload-call-strip.cjs` }),
   build({ ...node, platform: 'browser', entryPoints: [`${root}src/preload/call-popup.ts`], outfile: `${dist}/preload-call-popup.cjs` }),
+  build({ ...node, platform: 'browser', entryPoints: [`${root}src/preload/phone-files.ts`], outfile: `${dist}/preload-phone-files.cjs` }),
   build({
     bundle: true,
     format: 'iife',
     platform: 'browser',
     target: 'chrome140',
-    entryPoints: [`${root}src/renderer/main.ts`, `${root}src/renderer/inbox.ts`, `${root}src/renderer/native.ts`, `${root}src/renderer/server.ts`, `${root}src/renderer/apps.ts`, `${root}src/renderer/call-strip.ts`, `${root}src/renderer/call-popup.ts`],
+    entryPoints: [`${root}src/renderer/main.ts`, `${root}src/renderer/inbox.ts`, `${root}src/renderer/native.ts`, `${root}src/renderer/server.ts`, `${root}src/renderer/apps.ts`, `${root}src/renderer/call-strip.ts`, `${root}src/renderer/call-popup.ts`, `${root}src/renderer/phone-files.ts`],
     outdir: `${dist}/renderer`,
     loader: { '.woff2': 'file', '.woff': 'file' },
     assetNames: 'fonts/[name]-[hash]',
@@ -50,6 +51,7 @@ await Promise.all([
   copyFile(`${root}src/renderer/apps.html`, `${dist}/renderer/apps.html`),
   copyFile(`${root}src/renderer/call-strip.html`, `${dist}/renderer/call-strip.html`),
   copyFile(`${root}src/renderer/call-popup.html`, `${dist}/renderer/call-popup.html`),
+  copyFile(`${root}src/renderer/phone-files.html`, `${dist}/renderer/phone-files.html`),
 ]);
 
 console.log('built desktop/dist');

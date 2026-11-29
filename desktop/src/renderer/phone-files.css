@@ -1,0 +1,324 @@
+@import './tokens.css';
+
+/* Phone files: the path you are on as the header, a plain list under it, the footer for what to do. */
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+body {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  background: var(--surface);
+  color: var(--ink);
+  font: 400 15px/1.45 'Atkinson Hyperlegible', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+button {
+  font: inherit;
+  color: inherit;
+}
+h1,
+h2,
+p,
+ol,
+ul {
+  margin: 0;
+  padding: 0;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.sprite {
+  display: none;
+}
+
+/* The header: every folder from the shared folders down, the one you are in largest. */
+.top {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 64px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--rail-edge);
+  background: var(--rail);
+}
+nav {
+  min-width: 0;
+}
+#trail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  list-style: none;
+  row-gap: 2px;
+}
+#trail li {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+}
+.crumb {
+  max-width: 24ch;
+  overflow: hidden;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink-soft);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.crumb:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#trail li:first-child .crumb,
+#trail li:first-child h1 {
+  margin-left: -4px;
+}
+.sep {
+  width: 14px;
+  height: 14px;
+  color: var(--ink-soft);
+}
+#trail h1 {
+  overflow-wrap: anywhere;
+  padding: 0 4px;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.phone {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  max-width: 30ch;
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+.phone .ic {
+  width: 18px;
+  height: 18px;
+}
+#phone-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The list: check, kind, name (with how its download went), size, date, and a mark on folders. */
+main {
+  overflow-y: auto;
+}
+.columns,
+.row {
+  display: grid;
+  grid-template-columns: 22px 22px minmax(0, 1fr) 84px minmax(132px, 168px) 18px;
+  gap: 12px;
+  align-items: center;
+  padding: 0 20px;
+}
+.columns {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  height: 34px;
+  border-bottom: 1px solid var(--rail-edge);
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+.columns[hidden] {
+  display: none;
+}
+#list {
+  list-style: none;
+}
+.row {
+  min-height: 52px;
+  padding-block: 6px;
+  border-bottom: 1px solid var(--rail-edge);
+  cursor: default;
+  user-select: none;
+}
+.row[data-dir] {
+  cursor: pointer;
+}
+.row:hover {
+  background: color-mix(in srgb, var(--surface) 50%, var(--rail));
+}
+.row[aria-selected='true'] {
+  background: var(--raised);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.row:focus-visible {
+  outline-offset: -2px;
+}
+.row > .ic {
+  color: var(--ink-soft);
+}
+.row[data-dir] > .ic:not(.go) {
+  color: var(--ink);
+}
+.go {
+  width: 18px;
+  height: 18px;
+}
+
+/* A file's pick box: drawn, so it takes the theme's own colours. */
+.check {
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid var(--outline);
+  border-radius: 5px;
+}
+.check.none {
+  visibility: hidden;
+}
+.row[aria-selected='true'] .check {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.row[aria-selected='true'] .check::after {
+  display: block;
+  width: 5px;
+  height: 9px;
+  margin: 1px 0 0 5px;
+  border: solid var(--accent-ink);
+  border-width: 0 2px 2px 0;
+  content: '';
+  transform: rotate(45deg);
+}
+
+.name {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+.title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row[data-dir] .title {
+  font-weight: 700;
+}
+.size,
+.date {
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.size {
+  text-align: right;
+}
+
+/* How a download went, under the file's name. */
+.state {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+.state.saved {
+  color: var(--accent);
+  font-weight: 700;
+}
+.state.failed {
+  color: var(--alert);
+}
+.show {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font-weight: 400;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+/* Nothing to list: what is missing and what to do about it, where the list would be. */
+.empty {
+  display: grid;
+  max-width: 56ch;
+  gap: 8px;
+  justify-items: start;
+  padding: 40px 20px;
+}
+.empty[hidden] {
+  display: none;
+}
+.empty h2 {
+  font-size: 18px;
+  line-height: 1.3;
+}
+.empty p {
+  color: var(--ink-soft);
+}
+.empty .quiet {
+  margin-top: 12px;
+}
+
+/* The footer: which part of the folder shows, the pages, and Download. */
+.bottom {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-height: 72px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--rail-edge);
+  background: var(--rail);
+}
+.range {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.pager {
+  display: flex;
+  gap: 8px;
+}
+.pager[hidden] {
+  display: none;
+}
+.quiet {
+  height: 40px;
+  padding: 0 16px;
+  border: 1.5px solid var(--outline);
+  border-radius: 12px;
+  background: none;
+  font-weight: 700;
+  cursor: pointer;
+}
+.quiet:disabled {
+  border-color: var(--rail-edge);
+  color: var(--ink-soft);
+  cursor: default;
+}
+
+@media (max-width: 600px) {
+  .columns,
+  .row {
+    grid-template-columns: 22px 22px minmax(0, 1fr) 72px 18px;
+  }
+  .columns > :nth-child(5),
+  .date {
+    display: none;
+  }
+}

@@ -1,5 +1,5 @@
 {
-  "about": "Shared by desktop/src/shared/sync-protocol.test.ts and the Android SyncProtocolTest. senderKind pins the phone's classifier; conversationFrames pins how the PC parses a frame's sender. callFrames pin the call frames the phone builds and the PC parses; pcCallFrames pin the call actions the PC sends and the phone parses. transferFrames pin protocol 6's clipboard, share and file frames (from says which side may send each; that side must build exactly frame, and the other side must parse it into parsed); invalidTransferFrames must be rejected; fileNames pin how a receiver turns an offered name into the name it saves (before adding ' (1)' for a name already taken).",
+  "about": "Shared by desktop/src/shared/sync-protocol.test.ts and the Android SyncProtocolTest. senderKind pins the phone's classifier; conversationFrames pins how the PC parses a frame's sender. callFrames pin the call frames the phone builds and the PC parses; pcCallFrames pin the call actions the PC sends and the phone parses. transferFrames pin protocol 6's clipboard, share and file frames (from says which side may send each; that side must build exactly frame, and the other side must parse it into parsed); invalidTransferFrames must be rejected; fileNames pin how a receiver turns an offered name into the name it saves (before adding ' (1)' for a name already taken). Protocol 7: pairingCommit pins the commitment the phone sends in `pair` (lower-case hex SHA-256 of the nonce's UTF-8 bytes); protocol7Frames pin the frames protocol 7 adds or changes (same from/frame/parsed rules as transferFrames); invalidProtocol7Frames must be rejected (a frame of a known type that fails its checks closes the connection); unknownFrames have types neither side knows yet and must be ignored without closing the connection. Phone files (capability `files`, additive from protocol 7): filesFrames pin `browse`, `browseResult`, `fetch`, `fetchFailed` and tagged `fileOffer` (same from/frame/parsed rules); invalidFilesFrames must be rejected. Contacts (capability `contacts`, additive from protocol 7, see docs/contacts-plan.md): contactsFrames pin `findContacts` and `contactsResult` (same from/frame/parsed rules); invalidContactsFrames must be rejected.",
   "pairing": [
     {
       "pcFingerprint": "9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08",
@@ -398,5 +398,341 @@
       "offered": "   ",
       "saved": "file"
     }
+  ],
+  "pairingCommit": [
+    {
+      "nonce": "cGhvbmUtbm9uY2UtMQ==",
+      "commit": "f36f9d3dc2eab609aabd3d82ff4afee498f0d779f8702cc42cdbf958d18b85ae"
+    },
+    {
+      "nonce": "AAAA",
+      "commit": "63c1dd951ffedf6f7fd968ad4efa39b8ed584f162f46e715114ee184f8de9201"
+    },
+    {
+      "nonce": "x",
+      "commit": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+    }
+  ],
+  "protocol7Frames": [
+    {
+      "frame": "{\"t\":\"pair\",\"v\":7,\"device\":\"Pixel 9\",\"commit\":\"f36f9d3dc2eab609aabd3d82ff4afee498f0d779f8702cc42cdbf958d18b85ae\"}",
+      "from": "phone",
+      "parsed": {
+        "t": "pair",
+        "v": 7,
+        "device": "Pixel 9",
+        "commit": "f36f9d3dc2eab609aabd3d82ff4afee498f0d779f8702cc42cdbf958d18b85ae"
+      }
+    },
+    {
+      "frame": "{\"t\":\"pairNonce\",\"nonce\":\"cGhvbmUtbm9uY2UtMQ==\"}",
+      "from": "phone",
+      "parsed": {
+        "t": "pairNonce",
+        "nonce": "cGhvbmUtbm9uY2UtMQ=="
+      }
+    },
+    {
+      "frame": "{\"t\":\"hello\",\"v\":7,\"deviceId\":\"5f1c2a\",\"caps\":[\"battery\",\"ring\"]}",
+      "from": "phone",
+      "parsed": {
+        "t": "hello",
+        "v": 7,
+        "deviceId": "5f1c2a",
+        "caps": [
+          "battery",
+          "ring"
+        ]
+      }
+    },
+    {
+      "frame": "{\"t\":\"battery\",\"level\":82,\"charging\":true}",
+      "from": "phone",
+      "parsed": {
+        "t": "battery",
+        "level": 82,
+        "charging": true
+      }
+    },
+    {
+      "frame": "{\"t\":\"battery\",\"level\":0,\"charging\":false}",
+      "from": "phone",
+      "parsed": {
+        "t": "battery",
+        "level": 0,
+        "charging": false
+      }
+    },
+    {
+      "frame": "{\"t\":\"ring\",\"id\":\"r-1\"}",
+      "from": "pc",
+      "parsed": {
+        "t": "ring",
+        "id": "r-1"
+      }
+    }
+  ],
+  "invalidProtocol7Frames": [
+    "{\"t\":\"pair\",\"v\":7,\"device\":\"Pixel 9\",\"nonce\":\"x\"}",
+    "{\"t\":\"pair\",\"v\":7,\"device\":\"Pixel 9\",\"commit\":\"ABC\"}",
+    "{\"t\":\"pair\",\"v\":7,\"device\":\"Pixel 9\",\"commit\":\"2D711642B726B04401627CA9FBAC32F5C8530FB1903CC4DB02258717921A4881\"}",
+    "{\"t\":\"pairNonce\",\"nonce\":\"\"}",
+    "{\"t\":\"hello\",\"v\":7,\"deviceId\":\"5f1c2a\",\"caps\":\"battery\"}",
+    "{\"t\":\"hello\",\"v\":7,\"deviceId\":\"5f1c2a\",\"caps\":[1]}",
+    "{\"t\":\"battery\",\"level\":101,\"charging\":false}",
+    "{\"t\":\"battery\",\"level\":-1,\"charging\":false}",
+    "{\"t\":\"battery\",\"level\":50.5,\"charging\":false}",
+    "{\"t\":\"battery\",\"level\":50}",
+    "{\"t\":\"ring\"}"
+  ],
+  "unknownFrames": [
+    "{\"t\":\"somethingNew\",\"x\":1}",
+    "{\"t\":\"notes\",\"items\":[]}"
+  ],
+  "filesFrames": [
+    {
+      "frame": "{\"t\":\"browse\",\"id\":\"b1\",\"ref\":null,\"offset\":0}",
+      "from": "pc",
+      "parsed": {
+        "t": "browse",
+        "id": "b1",
+        "ref": null,
+        "offset": 0
+      }
+    },
+    {
+      "frame": "{\"t\":\"browse\",\"id\":\"b2\",\"ref\":\"r1:primary:DCIM\",\"offset\":500}",
+      "from": "pc",
+      "parsed": {
+        "t": "browse",
+        "id": "b2",
+        "ref": "r1:primary:DCIM",
+        "offset": 500
+      }
+    },
+    {
+      "frame": "{\"t\":\"browseResult\",\"id\":\"b2\",\"ok\":true,\"error\":null,\"path\":[\"DCIM\"],\"parent\":\"r1:primary\",\"entries\":[{\"ref\":\"r1:primary:DCIM/Camera\",\"name\":\"Camera\",\"dir\":true,\"size\":null,\"mtimeMs\":1764400000000,\"mime\":null},{\"ref\":\"r1:primary:DCIM/Camera/IMG_2026.jpg\",\"name\":\"IMG_2026 été.jpg\",\"dir\":false,\"size\":3145728,\"mtimeMs\":1764401234567,\"mime\":\"image/jpeg\"}],\"total\":2}",
+      "from": "phone",
+      "parsed": {
+        "t": "browseResult",
+        "id": "b2",
+        "ok": true,
+        "error": null,
+        "path": [
+          "DCIM"
+        ],
+        "parent": "r1:primary",
+        "entries": [
+          {
+            "ref": "r1:primary:DCIM/Camera",
+            "name": "Camera",
+            "dir": true,
+            "size": null,
+            "mtimeMs": 1764400000000,
+            "mime": null
+          },
+          {
+            "ref": "r1:primary:DCIM/Camera/IMG_2026.jpg",
+            "name": "IMG_2026 été.jpg",
+            "dir": false,
+            "size": 3145728,
+            "mtimeMs": 1764401234567,
+            "mime": "image/jpeg"
+          }
+        ],
+        "total": 2
+      }
+    },
+    {
+      "frame": "{\"t\":\"browseResult\",\"id\":\"b1\",\"ok\":true,\"error\":null,\"path\":[],\"parent\":null,\"entries\":[],\"total\":0}",
+      "from": "phone",
+      "parsed": {
+        "t": "browseResult",
+        "id": "b1",
+        "ok": true,
+        "error": null,
+        "path": [],
+        "parent": null,
+        "entries": [],
+        "total": 0
+      }
+    },
+    {
+      "frame": "{\"t\":\"browseResult\",\"id\":\"b3\",\"ok\":false,\"error\":\"folder no longer shared\",\"path\":[],\"parent\":null,\"entries\":[],\"total\":0}",
+      "from": "phone",
+      "parsed": {
+        "t": "browseResult",
+        "id": "b3",
+        "ok": false,
+        "error": "folder no longer shared",
+        "path": [],
+        "parent": null,
+        "entries": [],
+        "total": 0
+      }
+    },
+    {
+      "frame": "{\"t\":\"fetch\",\"id\":\"g1\",\"ref\":\"r1:primary:DCIM/Camera/IMG_2026.jpg\"}",
+      "from": "pc",
+      "parsed": {
+        "t": "fetch",
+        "id": "g1",
+        "ref": "r1:primary:DCIM/Camera/IMG_2026.jpg"
+      }
+    },
+    {
+      "frame": "{\"t\":\"browse\",\"id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"ref\":null,\"offset\":2147483647}",
+      "from": "pc",
+      "parsed": {
+        "t": "browse",
+        "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "ref": null,
+        "offset": 2147483647
+      }
+    },
+    {
+      "frame": "{\"t\":\"fileOffer\",\"id\":\"transfer1\",\"name\":\"photo.jpg\",\"size\":0,\"mime\":\"image/jpeg\",\"fetch\":\"g1\"}",
+      "from": "phone",
+      "parsed": {
+        "t": "fileOffer",
+        "id": "transfer1",
+        "name": "photo.jpg",
+        "size": 0,
+        "mime": "image/jpeg",
+        "fetch": "g1"
+      }
+    },
+    {
+      "frame": "{\"t\":\"fetchFailed\",\"id\":\"g2\",\"error\":\"folder no longer shared\"}",
+      "from": "phone",
+      "parsed": {
+        "t": "fetchFailed",
+        "id": "g2",
+        "error": "folder no longer shared"
+      }
+    }
+  ],
+  "invalidFilesFrames": [
+    "{\"t\":\"browse\",\"id\":\"b1\",\"ref\":null}",
+    "{\"t\":\"browse\",\"id\":\"b1\",\"ref\":null,\"offset\":-1}",
+    "{\"t\":\"browse\",\"id\":\"b1\",\"ref\":null,\"offset\":1.5}",
+    "{\"t\":\"browse\",\"id\":\"b1\",\"ref\":\"\",\"offset\":0}",
+    "{\"t\":\"fetch\",\"id\":\"g1\",\"ref\":null}",
+    "{\"t\":\"browseResult\",\"id\":\"b1\",\"ok\":true,\"error\":null,\"path\":[],\"parent\":null,\"entries\":[{\"ref\":\"x\",\"name\":\"\",\"dir\":false,\"size\":1,\"mtimeMs\":0,\"mime\":null}],\"total\":1}",
+    "{\"t\":\"browseResult\",\"id\":\"b1\",\"ok\":true,\"error\":null,\"path\":[],\"parent\":null,\"entries\":[{\"ref\":\"x\",\"name\":\"a\",\"dir\":false,\"size\":-1,\"mtimeMs\":0,\"mime\":null}],\"total\":1}",
+    "{\"t\":\"browseResult\",\"id\":\"b1\",\"ok\":true,\"error\":null,\"path\":[],\"parent\":null,\"entries\":[{\"ref\":\"x\",\"name\":\"a/b\",\"dir\":false,\"size\":1,\"mtimeMs\":0,\"mime\":null}],\"total\":1}",
+    "{\"t\":\"browseResult\",\"id\":\"b1\",\"ok\":true,\"error\":null,\"path\":[],\"parent\":null,\"entries\":[],\"total\":-1}",
+    "{\"t\":\"browse\",\"id\":\"b1\",\"ref\":null,\"offset\":2147483648}",
+    "{\"t\":\"browse\",\"id\":\"\",\"ref\":null,\"offset\":0}",
+    "{\"t\":\"browse\",\"id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"ref\":null,\"offset\":0}",
+    "{\"t\":\"fetch\",\"id\":\"\",\"ref\":\"r1:primary:DCIM/a.jpg\"}",
+    "{\"t\":\"fetch\",\"id\":\"ggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg\",\"ref\":\"r1:primary:DCIM/a.jpg\"}",
+    "{\"t\":\"fileOffer\",\"id\":\"transfer1\",\"name\":\"photo.jpg\",\"size\":0,\"mime\":null,\"fetch\":\"\"}",
+    "{\"t\":\"fileOffer\",\"id\":\"transfer1\",\"name\":\"photo.jpg\",\"size\":0,\"mime\":null,\"fetch\":null}",
+    "{\"t\":\"fileOffer\",\"id\":\"transfer1\",\"name\":\"photo.jpg\",\"size\":0,\"mime\":null,\"fetch\":\"ggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg\"}",
+    "{\"t\":\"fetchFailed\",\"id\":\"\",\"error\":\"folder no longer shared\"}",
+    "{\"t\":\"fetchFailed\",\"id\":\"ggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg\",\"error\":\"folder no longer shared\"}"
+  ],
+  "contactsFrames": [
+    {
+      "frame": "{\"t\":\"findContacts\",\"id\":\"c1\",\"query\":\"mar\"}",
+      "from": "pc",
+      "parsed": {
+        "t": "findContacts",
+        "id": "c1",
+        "query": "mar"
+      }
+    },
+    {
+      "frame": "{\"t\":\"findContacts\",\"id\":\"c2\",\"query\":\"06 12\"}",
+      "from": "pc",
+      "parsed": {
+        "t": "findContacts",
+        "id": "c2",
+        "query": "06 12"
+      }
+    },
+    {
+      "frame": "{\"t\":\"contactsResult\",\"id\":\"c1\",\"ok\":true,\"error\":null,\"contacts\":[{\"name\":\"Marc Été\",\"numbers\":[{\"number\":\"+33612345679\",\"label\":null}]},{\"name\":\"Marie Dupont\",\"numbers\":[{\"number\":\"06 12 34 56 78\",\"label\":\"Mobile\"},{\"number\":\"+33 1 23 45 67 89\",\"label\":\"Work\"}]}]}",
+      "from": "phone",
+      "parsed": {
+        "t": "contactsResult",
+        "id": "c1",
+        "ok": true,
+        "error": null,
+        "contacts": [
+          {
+            "name": "Marc Été",
+            "numbers": [
+              {
+                "number": "+33612345679",
+                "label": null
+              }
+            ]
+          },
+          {
+            "name": "Marie Dupont",
+            "numbers": [
+              {
+                "number": "06 12 34 56 78",
+                "label": "Mobile"
+              },
+              {
+                "number": "+33 1 23 45 67 89",
+                "label": "Work"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "frame": "{\"t\":\"contactsResult\",\"id\":\"c3\",\"ok\":true,\"error\":null,\"contacts\":[]}",
+      "from": "phone",
+      "parsed": {
+        "t": "contactsResult",
+        "id": "c3",
+        "ok": true,
+        "error": null,
+        "contacts": []
+      }
+    },
+    {
+      "frame": "{\"t\":\"contactsResult\",\"id\":\"c4\",\"ok\":false,\"error\":\"contacts not allowed\",\"contacts\":[]}",
+      "from": "phone",
+      "parsed": {
+        "t": "contactsResult",
+        "id": "c4",
+        "ok": false,
+        "error": "contacts not allowed",
+        "contacts": []
+      }
+    }
+  ],
+  "invalidContactsFrames": [
+    "{\"t\":\"findContacts\",\"id\":\"c1\"}",
+    "{\"t\":\"findContacts\",\"id\":\"c1\",\"query\":\"\"}",
+    "{\"t\":\"findContacts\",\"id\":\"c1\",\"query\":\"   \"}",
+    "{\"t\":\"findContacts\",\"id\":\"c1\",\"query\":\"qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\"}",
+    "{\"t\":\"findContacts\",\"id\":\"c1\",\"query\":7}",
+    "{\"t\":\"findContacts\",\"id\":\"\",\"query\":\"mar\"}",
+    "{\"t\":\"findContacts\",\"id\":\"iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii\",\"query\":\"mar\"}",
+    "{\"t\":\"contactsResult\",\"id\":\"c1\",\"ok\":true,\"error\":null}",
+    "{\"t\":\"contactsResult\",\"id\":\"c1\",\"ok\":true,\"error\":null,\"contacts\":[{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]},{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]},{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]},{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]},{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]},{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]},{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]},{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]},{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]},{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]},{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]},{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]},{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]},{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]},{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]},{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]},{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]},{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]},{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]},{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]},{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]}]}",
+    "{\"t\":\"contactsResult\",\"id\":\"c1\",\"ok\":true,\"error\":null,\"contacts\":[{\"name\":\"\",\"numbers\":[{\"number\":\"123\",\"label\":null}]}]}",
+    "{\"t\":\"contactsResult\",\"id\":\"c1\",\"ok\":true,\"error\":null,\"contacts\":[{\"name\":\"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"numbers\":[{\"number\":\"123\",\"label\":null}]}]}",
+    "{\"t\":\"contactsResult\",\"id\":\"c1\",\"ok\":true,\"error\":null,\"contacts\":[{\"name\":\"A\",\"numbers\":[]}]}",
+    "{\"t\":\"contactsResult\",\"id\":\"c1\",\"ok\":true,\"error\":null,\"contacts\":[{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null},{\"number\":\"123\",\"label\":null},{\"number\":\"123\",\"label\":null},{\"number\":\"123\",\"label\":null},{\"number\":\"123\",\"label\":null},{\"number\":\"123\",\"label\":null},{\"number\":\"123\",\"label\":null},{\"number\":\"123\",\"label\":null},{\"number\":\"123\",\"label\":null},{\"number\":\"123\",\"label\":null},{\"number\":\"123\",\"label\":null}]}]}",
+    "{\"t\":\"contactsResult\",\"id\":\"c1\",\"ok\":true,\"error\":null,\"contacts\":[{\"name\":\"A\",\"numbers\":[{\"number\":\"\",\"label\":null}]}]}",
+    "{\"t\":\"contactsResult\",\"id\":\"c1\",\"ok\":true,\"error\":null,\"contacts\":[{\"name\":\"A\",\"numbers\":[{\"number\":\"11111111111111111111111111111111111111111\",\"label\":null}]}]}",
+    "{\"t\":\"contactsResult\",\"id\":\"c1\",\"ok\":true,\"error\":null,\"contacts\":[{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":\"\"}]}]}",
+    "{\"t\":\"contactsResult\",\"id\":\"c1\",\"ok\":true,\"error\":null,\"contacts\":[{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":\"lllllllllllllllllllllllllllllllllllllllll\"}]}]}",
+    "{\"t\":\"contactsResult\",\"id\":\"c1\",\"ok\":true,\"error\":null,\"contacts\":[{\"name\":\"A\",\"numbers\":[{\"number\":\"123\"}]}]}",
+    "{\"t\":\"contactsResult\",\"id\":\"c1\",\"ok\":true,\"error\":\"oops\",\"contacts\":[]}",
+    "{\"t\":\"contactsResult\",\"id\":\"c1\",\"ok\":false,\"error\":null,\"contacts\":[]}",
+    "{\"t\":\"contactsResult\",\"id\":\"c1\",\"ok\":false,\"error\":\"\",\"contacts\":[]}",
+    "{\"t\":\"contactsResult\",\"id\":\"c1\",\"ok\":false,\"error\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"contacts\":[]}",
+    "{\"t\":\"contactsResult\",\"id\":\"c1\",\"ok\":false,\"error\":\"contacts not allowed\",\"contacts\":[{\"name\":\"A\",\"numbers\":[{\"number\":\"123\",\"label\":null}]}]}",
+    "{\"t\":\"contactsResult\",\"id\":\"\",\"ok\":true,\"error\":null,\"contacts\":[]}"
   ]
 }

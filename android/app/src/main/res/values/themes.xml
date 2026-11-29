@@ -13,4 +13,7 @@
         <item name="android:backgroundDimEnabled">false</item>
         <item name="android:windowAnimationStyle">@null</item>
     </style>
+
+    <!-- System alert dialog theme for translucent activities (light/dark via values-night). -->
+    <style name="Theme.KainosTalk.Dialog" parent="android:Theme.DeviceDefault.Light.Dialog.Alert" />
 </resources>

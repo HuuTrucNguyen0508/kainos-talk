@@ -16,8 +16,17 @@ import { isIP } from 'node:net';
  *    on a frame type it does not know, so the number moves and both apps update together.
  * 6: clipboard text, text shared from the phone and files both ways (`clip`, `shareText`,
  *    `fileOffer`, `fileChunk`, `fileEnd`, `fileResult`, `fileCancel`). Again both apps update together.
+ * 7: the phone commits to its pairing nonce first (`pair.commit`, then `pairNonce`); `hello` and
+ *    `welcome` list capabilities; battery and Ring phone. From 7 on, a frame type a side does not
+ *    know is ignored, so new features are additive: a newer phone talks down to this PC.
  */
-export const SYNC_VERSION = 6;
+export const SYNC_VERSION = 7;
+/** The oldest phone this PC talks to; a newer one is welcome. */
+export const MIN_SYNC_VERSION = 7;
+/** What a side can do beyond the base protocol; each uses a feature only when the other lists it. */
+export type Capability = 'battery' | 'ring' | 'files' | 'contacts';
+/** This PC's capabilities, sent in the welcome. */
+export const PC_CAPS: readonly Capability[] = ['battery', 'ring', 'files', 'contacts'];
 export const SYNC_PORT = 48090;
 /** mDNS service type: `_kainos-talk._tcp`. */
 export const SYNC_SERVICE = 'kainos-talk';
@@ -26,12 +35,18 @@ export const MAX_FRAME_BYTES = 1_500_000;
 
 /**
  * The 6-digit code both screens show while pairing. It covers both devices' certificates, so a
- * device in the middle (with certificates of its own) makes the two codes differ, unless it picks
- * the last nonce by trying about a million: no side commits to its nonce first.
+ * device in the middle (with certificates of its own) makes the two codes differ. The phone
+ * commits to its nonce (`pairingCommit`) before it learns the PC's, so neither nonce can be picked
+ * to make the codes match.
  */
 export function pairingCode(pcFingerprint: string, phoneFingerprint: string, phoneNonce: string, pcNonce: string): string {
   const digest = createHash('sha256').update(`${pcFingerprint.toUpperCase()}:${phoneFingerprint.toUpperCase()}:${phoneNonce}:${pcNonce}`, 'utf8').digest();
   return String(digest.readUInt32BE(0) % 1_000_000).padStart(6, '0');
+}
+
+/** What the phone sends in `pair`: the lower-case hex SHA-256 of its nonce's UTF-8 bytes. */
+export function pairingCommit(nonce: string): string {
+  return createHash('sha256').update(nonce, 'utf8').digest('hex');
 }
 
 /** SHA-256 of a DER certificate, upper-case hex without separators. */
@@ -179,7 +194,7 @@ const MAX_CHUNK_BASE64 = 349_528;
 export type TransferFrame =
   | { readonly t: 'clip'; readonly text: string }
   /** A file follows. `name` is untrusted: the receiver saves it under `safeFileName(name)`. */
-  | { readonly t: 'fileOffer'; readonly id: string; readonly name: string; readonly size: number; readonly mime: string | null }
+  | { readonly t: 'fileOffer'; readonly id: string; readonly name: string; readonly size: number; readonly mime: string | null; readonly fetch?: string }
   /** The next bytes of the open file, in base64. */
   | { readonly t: 'fileChunk'; readonly id: string; readonly data: string }
   | { readonly t: 'fileEnd'; readonly id: string }
@@ -188,17 +203,76 @@ export type TransferFrame =
   /** Either side stops a transfer; the receiver deletes what it has. */
   | { readonly t: 'fileCancel'; readonly id: string };
 
+/** Most entries one `browseResult` lists; the rest come with a later `offset`. */
+export const MAX_BROWSE_ENTRIES = 500;
+
+/** One file or folder in a folder the phone shares. */
+export interface PhoneEntry {
+  /** Opaque to the PC: handed back in `browse` or `fetch`. */
+  readonly ref: string;
+  readonly name: string;
+  readonly dir: boolean;
+  /** Bytes; null for a folder, or a size the phone doesn't know. */
+  readonly size: number | null;
+  readonly mtimeMs: number | null;
+  readonly mime: string | null;
+}
+
+/** A folder's listing: its place under the shared folder, and one page of what it holds. */
+export interface Listing {
+  /** Folder names from the shared folder down to this one; empty for the list of shared folders. */
+  readonly path: readonly string[];
+  /** The ref to go up; null at a shared folder (whose parent is the top list) and at the top. */
+  readonly parent: string | null;
+  /** Folders first, then by name, from the offset asked for. */
+  readonly entries: readonly PhoneEntry[];
+  /** How many entries the folder holds in all. */
+  readonly total: number;
+}
+
+/** What a browse came to. */
+export type BrowseResult = ({ readonly ok: true } & Listing) | { readonly ok: false; readonly error: string };
+
+/** Most contacts one `contactsResult` lists. */
+export const MAX_CONTACTS = 20;
+/** Most numbers one contact lists. */
+export const MAX_CONTACT_NUMBERS = 10;
+/** Longest `findContacts` query, after the PC trims it. */
+export const MAX_CONTACT_QUERY = 100;
+
+/** One of a contact's numbers, as stored on the phone; `label` such as "Mobile", or null. */
+export interface ContactNumber {
+  readonly number: string;
+  readonly label: string | null;
+}
+
+/** A contact that matched a search: only those with a number, ordered by name. */
+export interface Contact {
+  readonly name: string;
+  readonly numbers: readonly ContactNumber[];
+}
+
+/** What a contacts search came to. */
+export type ContactsResult = { readonly ok: true; readonly contacts: readonly Contact[] } | { readonly ok: false; readonly error: string };
+
 /** Frames the phone sends. */
 export type PhoneFrame =
-  | { readonly t: 'pair'; readonly v: number; readonly device: string; readonly nonce: string }
-  | { readonly t: 'hello'; readonly v: number; readonly deviceId: string }
+  /** `commit` is `pairingCommit` of the nonce the phone sends later; null only from a phone before 7, to be denied. */
+  | { readonly t: 'pair'; readonly v: number; readonly device: string; readonly commit: string | null }
+  /** The phone's nonce, sent once the PC answered `pair` with its own. */
+  | { readonly t: 'pairNonce'; readonly nonce: string }
+  /** `caps`: empty from a phone before 7. */
+  | { readonly t: 'hello'; readonly v: number; readonly deviceId: string; readonly caps: readonly string[] }
+  /** The phone's battery, after the welcome and whenever it changes. */
+  | { readonly t: 'battery'; readonly level: number; readonly charging: boolean }
   /** The phone's user saw the same code on both screens. */
   | { readonly t: 'pairConfirm' }
   | { readonly t: 'conversation'; readonly conversation: SyncConversation }
   | { readonly t: 'removed'; readonly key: string }
   /**
-   * A frame an older phone sends that the PC no longer keeps (mail, or a chat from another app).
-   * It is read and dropped; closing the connection on it would cut off a phone that is only out of date.
+   * A frame an older phone sends that the PC no longer keeps (mail, or a chat from another app),
+   * or one of a type this PC does not know yet. It is read and dropped; closing the connection on
+   * it would cut off a phone that is only out of date, or newer.
    */
   | { readonly t: 'ignored' }
   | { readonly t: 'replyResult'; readonly id: string; readonly ok: boolean; readonly error: string | null }
@@ -211,6 +285,11 @@ export type PhoneFrame =
   | { readonly t: 'image'; readonly id: string; readonly mime: string | null; readonly data: string | null; readonly error: string | null }
   /** Text or a link shared from the phone: a link opens on the PC, other text goes on its clipboard. */
   | { readonly t: 'shareText'; readonly text: string }
+  /** The answer to a `browse`: on failure `ok` is false, `error` says why and the listing is empty. */
+  | { readonly t: 'fetchFailed'; readonly id: string; readonly error: string }
+  | ({ readonly t: 'browseResult'; readonly id: string; readonly ok: boolean; readonly error: string | null } & Listing)
+  /** The answer to a `findContacts`: on failure `ok` is false, `error` says why and `contacts` is empty. */
+  | { readonly t: 'contactsResult'; readonly id: string; readonly ok: boolean; readonly error: string | null; readonly contacts: readonly Contact[] }
   | TransferFrame;
 
 /** Frames the PC sends. */
@@ -226,7 +305,7 @@ export type PcFrame =
    * `tailnet`: this PC's Tailscale addresses (`tailnetAddresses`), so the phone can reach it off
    * the Wi-Fi. Additive: an older phone ignores it, so the version stays.
    */
-  | { t: 'welcome'; name: string; conversations: Record<string, string>; tailnet: string[] }
+  | { t: 'welcome'; v: number; caps: readonly Capability[]; name: string; conversations: Record<string, string>; tailnet: string[] }
   | { t: 'denied'; reason: string }
   | { t: 'reply'; id: string; key: string; text: string }
   | { t: 'read'; key: string }
@@ -243,7 +322,18 @@ export type PcFrame =
   | { t: 'hangUp'; id: string; call: string; phase: CallPhase }
   /** Calls a number, or the one number of a text conversation: exactly one of the two is set. */
   | { t: 'dial'; id: string; number: string | null; key: string | null }
+  /** Rings the phone loudly, through silent and Do not disturb; answered with a `replyResult`. */
+  | { t: 'ring'; id: string }
+  /** Lists a folder the phone shares (`ref` null: the shared folders), from `offset`; answered with a `browseResult`. */
+  | { t: 'browse'; id: string; ref: string | null; offset: number }
+  /** Asks for a file: answered with a `replyResult`, then the file comes as a `fileOffer`. */
+  | { t: 'fetch'; id: string; ref: string }
+  /** Searches the phone's contacts by name or number (`query` trimmed); answered with a `contactsResult`. */
+  | { t: 'findContacts'; id: string; query: string }
   | TransferFrame;
+
+/** Types only the PC sends: one from the phone is a broken frame, not an unknown one. */
+const PC_ONLY: ReadonlySet<unknown> = new Set(['pairCode', 'paired', 'pairRefused', 'welcome', 'denied', 'reply', 'read', 'send', 'ping', 'getImage', 'answer', 'hangUp', 'dial', 'ring', 'browse', 'fetch', 'findContacts'] satisfies Exclude<PcFrame, TransferFrame>['t'][]);
 
 const str = (value: unknown, max = 10_000): value is string => typeof value === 'string' && value.length <= max;
 const num = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
@@ -293,18 +383,108 @@ function parseCallEntry(raw: unknown): CallEntry | undefined {
 }
 
 const text = (value: unknown): value is string => str(value, MAX_TEXT_CHARS) && value.length > 0;
+const COMMIT = /^[0-9a-f]{64}$/;
+const nonce = (value: unknown): value is string => str(value, 100) && value.length > 0;
+
+/** At most 20 names of 1 to 40 characters; missing (a phone before 7) is none. */
+function parseCaps(raw: unknown): readonly string[] | undefined {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > 20) return undefined;
+  return raw.every((cap) => str(cap, 40) && cap.length > 0) ? (raw as string[]) : undefined;
+}
 /** Standard base64 with padding, as both apps write it. */
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+/** A ref the phone hands out: 1 to 1000 characters. */
+export const isFileRef = (value: unknown): value is string => str(value, 1000) && value.length > 0;
+/** A file or folder name: 1 to 255 characters, with no `/` or NUL. */
+export const isEntryName = (value: unknown): value is string => str(value, 255) && value.length > 0 && !/[/\u0000]/.test(value);
+/** Where a page of a listing starts. */
+export const isBrowseOffset = (value: unknown): value is number => isCount(value) && value <= 0x7fff_ffff;
+const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+export const isRequestId = (value: unknown): value is string => str(value, 100) && value.length > 0;
+/** A size or time that is a whole number of at least 0, or not known. */
+const count = (value: unknown): value is number | null => value === null || isCount(value);
+
+function parseEntry(raw: unknown): PhoneEntry | undefined {
+  if (!record(raw)) return undefined;
+  const { ref, name, dir, size, mtimeMs, mime } = raw;
+  if (!isFileRef(ref) || !isEntryName(name) || !bool(dir) || !count(size) || !count(mtimeMs) || !nullable(mime, 255)) return undefined;
+  if (mtimeMs !== null && !time(mtimeMs)) return undefined;
+  return { ref, name, dir, size, mtimeMs, mime };
+}
+
+function parseBrowseResult(raw: Record<string, unknown>): PhoneFrame | undefined {
+  const { id, ok, error, path, parent, entries, total } = raw;
+  if (!isRequestId(id) || !bool(ok) || !nullable(error, 100) || !(parent === null || isFileRef(parent)) || !isCount(total)) return undefined;
+  if (!Array.isArray(path) || path.length > 1000 || !path.every(isEntryName)) return undefined;
+  if (!Array.isArray(entries) || entries.length > MAX_BROWSE_ENTRIES) return undefined;
+  const parsed = entries.map(parseEntry);
+  if (!parsed.every((entry) => entry !== undefined)) return undefined;
+  return { t: 'browseResult', id, ok, error, path: path as string[], parent, entries: parsed as PhoneEntry[], total };
+}
+
+/**
+ * A `browse` or `fetch` as the phone reads it, checked field by field: the Android app's rules,
+ * which the fake phone in the tests applies too.
+ */
+export function parseFilesRequest(line: string): Extract<PcFrame, { t: 'browse' | 'fetch' }> | undefined {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (!record(raw) || !isRequestId(raw.id)) return undefined;
+  if (raw.t === 'browse') return (raw.ref === null || isFileRef(raw.ref)) && isBrowseOffset(raw.offset) ? { t: 'browse', id: raw.id, ref: raw.ref, offset: raw.offset } : undefined;
+  if (raw.t === 'fetch') return isFileRef(raw.ref) ? { t: 'fetch', id: raw.id, ref: raw.ref } : undefined;
+  return undefined;
+}
+
+/** A search the PC may send: 1 to 100 characters, not only spaces. */
+export const isContactQuery = (value: unknown): value is string => str(value, MAX_CONTACT_QUERY) && value.trim().length > 0;
+const filled = (value: unknown, max: number): value is string => str(value, max) && value.length > 0;
+
+function parseContact(raw: unknown): Contact | undefined {
+  if (!record(raw) || !filled(raw.name, 200) || !Array.isArray(raw.numbers) || raw.numbers.length === 0 || raw.numbers.length > MAX_CONTACT_NUMBERS) return undefined;
+  const numbers: ContactNumber[] = [];
+  for (const entry of raw.numbers as unknown[]) {
+    if (!record(entry) || !filled(entry.number, 40) || !(entry.label === null || filled(entry.label, 40))) return undefined;
+    numbers.push({ number: entry.number, label: entry.label });
+  }
+  return { name: raw.name, numbers };
+}
+
+function parseContactsResult(raw: Record<string, unknown>): PhoneFrame | undefined {
+  const { id, ok, error, contacts } = raw;
+  if (!isRequestId(id) || !bool(ok) || !Array.isArray(contacts) || contacts.length > MAX_CONTACTS) return undefined;
+  // Success has no error; a failure has a short one and no contacts.
+  if (ok ? error !== null : !filled(error, 200) || contacts.length > 0) return undefined;
+  const parsed = contacts.map(parseContact);
+  if (!parsed.every((contact) => contact !== undefined)) return undefined;
+  return { t: 'contactsResult', id, ok, error: error as string | null, contacts: parsed as Contact[] };
+}
+
+/** A `findContacts` as the phone reads it: the Android app's rules, which the fake phone applies too. */
+export function parseContactsRequest(line: string): Extract<PcFrame, { t: 'findContacts' }> | undefined {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  return record(raw) && raw.t === 'findContacts' && isRequestId(raw.id) && isContactQuery(raw.query) ? { t: 'findContacts', id: raw.id, query: raw.query } : undefined;
+}
 
 function parseTransfer(raw: Record<string, unknown>): TransferFrame | undefined {
   switch (raw.t) {
     case 'clip':
       return text(raw.text) ? { t: 'clip', text: raw.text } : undefined;
     case 'fileOffer': {
-      const { id, name, size, mime } = raw;
-      if (!str(id, 100) || !str(name, 255) || name.length === 0 || !nullable(mime, 255)) return undefined;
+      const { id, name, size, mime, fetch } = raw;
+      if (!isRequestId(id) || ('fetch' in raw && !isRequestId(fetch)) || !str(name, 255) || name.length === 0 || !nullable(mime, 255)) return undefined;
       if (typeof size !== 'number' || !Number.isInteger(size) || size < 0 || size > MAX_FILE_BYTES) return undefined;
-      return { t: 'fileOffer', id, name, size, mime };
+      return { t: 'fileOffer', id, name, size, mime, ...(isRequestId(fetch) && { fetch }) };
     }
     case 'fileChunk':
       return str(raw.id, 100) && str(raw.data, MAX_CHUNK_BASE64) && BASE64.test(raw.data) ? { t: 'fileChunk', id: raw.id, data: raw.data } : undefined;
@@ -338,10 +518,22 @@ export function parsePhoneFrame(line: string): PhoneFrame | undefined {
   }
   if (!record(raw)) return undefined;
   switch (raw.t) {
-    case 'pair':
-      return num(raw.v) && str(raw.device, 100) && str(raw.nonce, 100) ? { t: 'pair', v: raw.v, device: raw.device, nonce: raw.nonce } : undefined;
-    case 'hello':
-      return num(raw.v) && str(raw.deviceId, 100) ? { t: 'hello', v: raw.v, deviceId: raw.deviceId } : undefined;
+    case 'pair': {
+      if (!num(raw.v) || !str(raw.device, 100)) return undefined;
+      // Before 7 the phone sent its nonce here; such a pair parses only to be denied its version.
+      if (raw.v < MIN_SYNC_VERSION) return str(raw.nonce, 100) ? { t: 'pair', v: raw.v, device: raw.device, commit: null } : undefined;
+      return typeof raw.commit === 'string' && COMMIT.test(raw.commit) ? { t: 'pair', v: raw.v, device: raw.device, commit: raw.commit } : undefined;
+    }
+    case 'pairNonce':
+      return nonce(raw.nonce) ? { t: 'pairNonce', nonce: raw.nonce } : undefined;
+    case 'hello': {
+      const caps = parseCaps(raw.caps);
+      return num(raw.v) && str(raw.deviceId, 100) && caps ? { t: 'hello', v: raw.v, deviceId: raw.deviceId, caps } : undefined;
+    }
+    case 'battery': {
+      const { level, charging } = raw;
+      return typeof level === 'number' && Number.isInteger(level) && level >= 0 && level <= 100 && bool(charging) ? { t: 'battery', level, charging } : undefined;
+    }
     case 'pairConfirm':
       return { t: 'pairConfirm' };
     case 'conversation': {
@@ -356,7 +548,7 @@ export function parsePhoneFrame(line: string): PhoneFrame | undefined {
     case 'removed':
       return str(raw.key, 500) ? { t: 'removed', key: raw.key } : undefined;
     case 'replyResult':
-      return str(raw.id, 100) && bool(raw.ok) && (raw.error === null || str(raw.error, 100))
+      return isRequestId(raw.id) && bool(raw.ok) && (raw.error === null || str(raw.error, 100))
         ? { t: 'replyResult', id: raw.id, ok: raw.ok, error: raw.error as string | null }
         : undefined;
     case 'pong':
@@ -377,7 +569,20 @@ export function parsePhoneFrame(line: string): PhoneFrame | undefined {
     }
     case 'shareText':
       return text(raw.text) ? { t: 'shareText', text: raw.text } : undefined;
-    default:
+    case 'fetchFailed':
+      return isRequestId(raw.id) && str(raw.error, 100) && raw.error.length > 0 ? { t: 'fetchFailed', id: raw.id, error: raw.error } : undefined;
+    case 'browseResult':
+      return parseBrowseResult(raw);
+    case 'contactsResult':
+      return parseContactsResult(raw);
+    case 'clip':
+    case 'fileOffer':
+    case 'fileChunk':
+    case 'fileEnd':
+    case 'fileResult':
+    case 'fileCancel':
       return parseTransfer(raw);
+    default:
+      return typeof raw.t !== 'string' || PC_ONLY.has(raw.t) ? undefined : { t: 'ignored' };
   }
 }
