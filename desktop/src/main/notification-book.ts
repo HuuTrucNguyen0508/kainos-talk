@@ -4,7 +4,7 @@ interface Closable {
 
 /**
  * Bookkeeping for page notifications, keyed by sender (a service's WebContents id) and the
- * page's notification id. Handles a close that arrives while the icon is still loading, tag
+ * page's notification id. Handles a close that arrives before the native notification is shown, tag
  * replacement, and close events that arrive after a newer notification took the same key.
  */
 export class NotificationBook<T extends Closable> {
@@ -13,7 +13,7 @@ export class NotificationBook<T extends Closable> {
   readonly #shown = new Map<string, T>();
   readonly #tagged = new Map<string, T>();
 
-  /** The page asked to show notification `id`; its icon is loading. */
+  /** The page asked to show notification `id`; it is pending. */
   begin(sender: number, id: number): void {
     const key = `${sender}:${id}`;
     this.#pending.add(key);
@@ -22,7 +22,7 @@ export class NotificationBook<T extends Closable> {
 
   /**
    * Records `item` as shown and closes the earlier one with the same non-empty tag. Returns
-   * false, and records nothing, when the page closed it while it was loading.
+   * false, and records nothing, when the page closed it while it was pending.
    */
   show(sender: number, id: number, tag: string, item: T): boolean {
     const key = `${sender}:${id}`;
@@ -37,7 +37,7 @@ export class NotificationBook<T extends Closable> {
     return true;
   }
 
-  /** Notification `id` will never be shown: its page closed while its icon was loading. */
+  /** Notification `id` will never be shown. */
   abandon(sender: number, id: number): void {
     const key = `${sender}:${id}`;
     this.#pending.delete(key);

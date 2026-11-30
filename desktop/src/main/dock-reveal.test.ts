@@ -36,6 +36,11 @@ test('it hides after the delay and the slide once the pointer moves up and away'
   assert.deepEqual(phases([page('away'), { kind: 'dock-pointer', over: false }, timer, timer], shown), ['shown', 'hiding', 'leaving', 'hidden']);
 });
 
+test('a pointer exit during the lamp handoff still respects the page pointer', () => {
+  const handedOff = run([page('edge'), timer, { kind: 'dock-pointer', over: true }]);
+  assert.deepEqual(phases([{ kind: 'dock-pointer', over: false }, page('away'), timer, timer], handedOff), ['shown', 'hiding', 'leaving', 'hidden']);
+});
+
 test('coming back during the hide delay keeps it, and touching the edge while it slides out brings it back', () => {
   const hiding = run([page('edge'), timer, page('away')]);
   assert.equal(hiding.phase, 'hiding');
@@ -106,3 +111,18 @@ for (const at of ['edge', 'below'] as const) {
     ], shown), ['leaving', 'leaving', 'leaving', 'leaving', 'hidden', 'hidden', 'hidden', 'hidden', 'revealing', 'shown']);
   });
 }
+
+test('Escape cancels a pending reveal and requires fresh movement off the edge', () => {
+  assert.deepEqual(phases([
+    page('edge'), { kind: 'dismiss' }, timer, page('edge'), page('away'), page('edge'), timer,
+  ]), ['revealing', 'hidden', 'hidden', 'hidden', 'hidden', 'revealing', 'shown']);
+});
+
+test('closing the app chooser starts hidden even if the dock was held open before it', () => {
+  const shown = run([page('edge'), timer, { kind: 'keyboard', focused: true }]);
+  assert.deepEqual(phases([
+    { kind: 'active', active: false },
+    { kind: 'active', active: true, startHidden: true },
+    timer, page('edge'), timer,
+  ], shown), ['hidden', 'hidden', 'hidden', 'revealing', 'shown']);
+});

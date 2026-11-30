@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { SERVICES } from '../shared/services.ts';
 import { SYSTEM_THEME, THEMES, type ThemeId } from '../shared/theme.ts';
 
 const css = readFileSync(new URL('./tokens.css', import.meta.url), 'utf8');
@@ -24,7 +25,7 @@ const themeBlock = (id: ThemeId) => block(`:root[data-theme='${id}']`);
 test('every theme in the table has one token block, with the same tokens as the others', () => {
   const names = (id: ThemeId) => [...themeBlock(id).keys()].sort().join(' ');
   for (const theme of THEMES) assert.equal(names(theme.id), names('daylight'), theme.id);
-  assert.equal(themeBlock('carbon').size, 28);
+  assert.equal(themeBlock('carbon').size, 30);
 });
 
 test("each block's --surface and color-scheme match the table main paints with", () => {
@@ -52,10 +53,19 @@ const ratio = (a: readonly number[], b: readonly number[]): number => {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 };
 
-test('the Texts page still paints hover and the lightbox from the tokens this test measures', () => {
+test('the Texts page still paints hover, search matches and the lightbox from the tokens this test measures', () => {
   assert.match(inboxCss, /background: color-mix\(in srgb, var\(--surface\) 50%, var\(--rail\)\);/);
+  assert.match(inboxCss, /mark\.match \{[^}]*background: var\(--well\);[^}]*color: var\(--ink\);[^}]*box-shadow: inset 0 -2px var\(--accent\);/);
+  assert.match(inboxCss, /\.bubble\[data-found\] \{[^}]*outline: 2px solid var\(--accent\);/);
   assert.match(inboxCss, /\.lightbox \{[^}]*color: #ffffff;/);
   assert.match(inboxCss, /\.lightbox::backdrop \{\s*background: var\(--scrim\);/);
+});
+
+test('the dock paints the quiet moon from the tokens this test measures', () => {
+  const dockCss = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+  assert.match(dockCss, /\.mark-button \{\s*--behind: var\(--rail\);/);
+  assert.match(dockCss, /\.mark-button:hover \{\s*--behind: var\(--well\);\s*background: var\(--behind\);/);
+  assert.match(dockCss, /\.quiet-mark \{[^}]*background: var\(--behind\);[^}]*color: var\(--mark\);/);
 });
 
 test('the Phone files window paints its hovered and picked rows from the tokens this test measures', () => {
@@ -101,6 +111,7 @@ test('every theme reaches 4.5:1 for text and 3:1 for controls and marks', () => 
       ['disconnected bar text', token('ink'), token('alert-wash')],
       ['disconnected bar hint', token('ink-soft'), token('alert-wash')],
       ['lightbox fallback text (white photo)', rgb('#ffffff'), scrim],
+      ['search match highlight text', token('ink'), token('well')],
       ['Phone files: saved download on a picked row', token('accent'), token('raised')],
       ['Phone files: saved download on a hovered row', token('accent'), hover],
       ['Phone files: failed download on a picked row', token('alert'), token('raised')],
@@ -118,12 +129,61 @@ test('every theme reaches 4.5:1 for text and 3:1 for controls and marks', () => 
       ['lamp on the call strip', token('accent'), token('strip')],
       ['active tab bar with icons only', token('accent'), token('well')],
       ['Kainos mark on island', token('mark'), token('rail')],
+      ['quiet moon by the Kainos mark', token('mark'), token('rail')],
+      ['quiet moon by the hovered Kainos mark', token('mark'), token('well')],
       ['charging battery and bolt on the phone island', token('accent'), token('rail')],
       ['charging battery and bolt on the hovered phone island', token('accent'), token('well')],
+      ['search match highlight underline', token('accent'), token('well')],
+      ['jumped-to bubble ring on page', token('accent'), token('surface')],
       ['Phone files: pick box on a hovered row', token('outline'), hover],
       ['Phone files: selection bar and filled pick box on a picked row', token('accent'), token('raised')],
     ];
     for (const [use, fg, bg] of text) assert.ok(ratio(fg, bg) >= 4.5, `${theme.name}: ${use} ${ratio(fg, bg).toFixed(2)}:1`);
     for (const [use, fg, bg] of marks) assert.ok(ratio(fg, bg) >= 3, `${theme.name}: ${use} ${ratio(fg, bg).toFixed(2)}:1`);
   }
+});
+
+/** The pilot lamps' colours, as docs/pilot-lamps/spec.md fixes them: the tile, then the lit colour for the dark themes. */
+const LAMPS = {
+  inbox: ['#0E6B66', '#5FAFA8'],
+  'proton-mail': ['#6D4AFF', '#938DFF'],
+  discord: ['#5865F2', '#8194FF'],
+  whatsapp: ['#15924F', '#49B872'],
+  messenger: ['#0866FF', '#659CFF'],
+  streamroom: ['#3D3670', '#9995D8'],
+  gmail: ['#C5221F', '#FF6457'],
+} as const;
+
+test('every service that can report unread has its lamp colours from the spec; the others have no lit colour', () => {
+  const lit = Object.fromEntries(SERVICES.filter((service) => service.icon.lit).map((service) => [service.id, [service.icon.color, service.icon.lit]]));
+  assert.deepEqual(lit, LAMPS);
+});
+
+test("a lamp's bezel is the theme's --surface on Daylight and its --strip on the dark themes; only Daylight keeps the tile colour", () => {
+  for (const theme of THEMES) {
+    const props = themeBlock(theme.id);
+    assert.equal(props.get('--lamp-bezel'), props.get(theme.kind === 'light' ? '--surface' : '--strip'), theme.id);
+    assert.equal(props.get('--lamp-lit'), theme.kind === 'light' ? '0%' : '100%', theme.id);
+  }
+});
+
+test('the dock paints lamps from the tokens this test measures', () => {
+  const dockCss = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+  assert.match(dockCss, /\.lamp \{[^}]*background: color-mix\(in srgb, var\(--lit\) var\(--lamp-lit\), var\(--brand\)\);[^}]*box-shadow: 0 0 0 1px var\(--lamp-bezel\);/);
+  assert.match(dockCss, /@keyframes lamp-warm \{\s*from \{\s*background: var\(--lamp-bezel\);/);
+});
+
+test("each lamp's core stands out from its bezel: 4.5:1 on the dark themes, 3:1 on Daylight", () => {
+  for (const theme of THEMES) {
+    const bezel = rgb(themeBlock(theme.id).get('--lamp-bezel')!);
+    for (const [id, [tile, lit]] of Object.entries(LAMPS)) {
+      const core = rgb(theme.kind === 'light' ? tile : lit);
+      const floor = theme.kind === 'light' ? 3 : 4.5;
+      assert.ok(ratio(core, bezel) >= floor, `${theme.name}: ${id} lamp ${ratio(core, bezel).toFixed(2)}:1`);
+    }
+  }
+  // The spec's measured extremes.
+  assert.equal(ratio(rgb('#15924F'), rgb('#ffffff')).toFixed(2), '4.00');
+  assert.equal(ratio(rgb('#FF6457'), rgb('#0e0a08')).toFixed(2), '6.77');
+  assert.equal(ratio(rgb('#FF6457'), rgb('#170e1f')).toFixed(2), '6.45');
 });

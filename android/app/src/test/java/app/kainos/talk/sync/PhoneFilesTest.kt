@@ -8,6 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
+import java.util.concurrent.TimeUnit
 
 /** Pure JVM tests for ref parsing, sorting, paging, ancestry, and tree-boundary safety (no Robolectric). */
 class PhoneFilesTest {
@@ -26,41 +27,132 @@ class PhoneFilesTest {
     }
 
     @Test
-    fun sortsFoldersFirstThenCaseInsensitiveNameAndPages500AtATime() {
+    fun sortsFoldersByNameThenFilesNewestFirstWithUntimedLastAndTiesByName() {
         val mixed = listOf(
             BrowseEntry("r1:f3", "zebra.txt", dir = false, size = 10, mtimeMs = 1, mime = "text/plain"),
-            BrowseEntry("r1:d2", "notes", dir = true, size = null, mtimeMs = 2, mime = null),
+            BrowseEntry("r1:d2", "notes", dir = true, size = null, mtimeMs = 999, mime = null),
+            BrowseEntry("r1:f-null-b", "Beta-untimed.txt", dir = false, size = 12, mtimeMs = null, mime = "text/plain"),
             BrowseEntry("r1:f1", "Alpha.jpg", dir = false, size = 20, mtimeMs = 3, mime = "image/jpeg"),
             BrowseEntry("r1:d1", "Camera", dir = true, size = null, mtimeMs = 4, mime = null),
+            BrowseEntry("r1:f-tie-b", "delta.txt", dir = false, size = 15, mtimeMs = 3, mime = "text/plain"),
+            BrowseEntry("r1:f-tie-a", "Charlie.txt", dir = false, size = 16, mtimeMs = 3, mime = "text/plain"),
             BrowseEntry("r1:f2", "beta.txt", dir = false, size = 30, mtimeMs = 5, mime = "text/plain"),
+            BrowseEntry("r1:f-zero", "epoch.txt", dir = false, size = 1, mtimeMs = 0, mime = "text/plain"),
+            BrowseEntry("r1:f-null-a", "alpha-untimed.txt", dir = false, size = 11, mtimeMs = null, mime = "text/plain"),
         )
         val (sorted, total) = sortAndPage(mixed, offset = 0)
-        assertEquals(5, total)
-        assertEquals(listOf("Camera", "notes", "Alpha.jpg", "beta.txt", "zebra.txt"), sorted.map { it.name })
+        assertEquals(10, total)
+        assertEquals(
+            listOf(
+                "Camera",
+                "notes",
+                "beta.txt",
+                "Alpha.jpg",
+                "Charlie.txt",
+                "delta.txt",
+                "zebra.txt",
+                "epoch.txt",
+                "alpha-untimed.txt",
+                "Beta-untimed.txt",
+            ),
+            sorted.map { it.name },
+        )
+    }
 
-        // Paging 1,120 entries in slices of 500.
-        val many = (1..1_120).map { i ->
-            BrowseEntry("r1:f$i", "file-${i.toString().padStart(4, '0')}.bin", dir = false, size = i.toLong(), mtimeMs = null, mime = null)
+    @Test
+    fun newestFileAlphabeticallyLastLandsOnPage1AndEveryFileAppearsOnceAcrossPages() {
+        val older = (1..500).map { i ->
+            BrowseEntry(
+                ref = "r1:old-$i",
+                name = "a-photo-${i.toString().padStart(3, '0')}.jpg",
+                dir = false,
+                size = i.toLong(),
+                mtimeMs = 1_000L + i,
+                mime = "image/jpeg",
+            )
         }
-        val (page1, t1) = sortAndPage(many, offset = 0)
-        val (page2, t2) = sortAndPage(many, offset = 500)
-        val (page3, t3) = sortAndPage(many, offset = 1000)
-        val (pastEnd, t4) = sortAndPage(many, offset = 1500)
+        val newest = BrowseEntry(
+            ref = "r1:newest",
+            name = "zzz-today.jpg",
+            dir = false,
+            size = 42L,
+            mtimeMs = 9_999_999L,
+            mime = "image/jpeg",
+        )
+        val all = older + newest
 
-        assertEquals(1_120, t1)
-        assertEquals(1_120, t2)
-        assertEquals(1_120, t3)
-        assertEquals(1_120, t4)
+        val (page1, total1) = sortAndPage(all, offset = 0)
+        val (page2, total2) = sortAndPage(all, offset = 500)
+        val (pastEnd, total3) = sortAndPage(all, offset = 1000)
+
+        assertEquals(501, total1)
+        assertEquals(501, total2)
+        assertEquals(501, total3)
         assertEquals(500, page1.size)
-        assertEquals("file-0001.bin", page1.first().name)
-        assertEquals("file-0500.bin", page1.last().name)
-        assertEquals(500, page2.size)
-        assertEquals("file-0501.bin", page2.first().name)
-        assertEquals("file-1000.bin", page2.last().name)
-        assertEquals(120, page3.size)
-        assertEquals("file-1001.bin", page3.first().name)
-        assertEquals("file-1120.bin", page3.last().name)
+        assertEquals(1, page2.size)
         assertEquals(emptyList<BrowseEntry>(), pastEnd)
+
+        assertEquals("zzz-today.jpg", page1.first().name)
+        assertEquals("a-photo-002.jpg", page1.last().name)
+        assertEquals("a-photo-001.jpg", page2.single().name)
+
+        val combined = page1 + page2
+        assertEquals(all.size, combined.size)
+        assertEquals(all.map { it.ref }.toSet(), combined.map { it.ref }.toSet())
+    }
+
+    @Test
+    fun folderOrderUsesMetadataToBreakOtherwiseIdenticalTies() {
+        val folder = BrowseEntry("r1:d", "Camera", dir = true, size = null, mtimeMs = null, mime = null)
+        val entries = listOf(
+            folder,
+            folder.copy(mtimeMs = 1L),
+            folder.copy(size = 1L),
+            folder.copy(mime = "text/plain"),
+        )
+        for (left in entries) {
+            for (right in entries) {
+                assertEquals(left == right, BROWSE_ENTRY_ORDER.compare(left, right) == 0)
+            }
+        }
+    }
+
+    @Test
+    fun laterPagesKeepTheirOrderWhenAFileChangesAndReopeningRefreshes() {
+        val access = FakeDocumentTreeAccess()
+        val engine = PhoneFilesEngine(access, pageSize = 2)
+        val ref = "r1:primary:DCIM"
+        val file = access.docs.getValue("primary:DCIM/a.jpg")
+
+        val first = engine.browse(ref, offset = 0)
+        access.docs[file.documentId] = file.copy(mtimeMs = 500L)
+        val second = engine.browse(ref, offset = 2)
+
+        assertTrue(first.ok && second.ok)
+        assertEquals(3, first.total)
+        assertEquals(first.total, second.total)
+        assertEquals(listOf("Camera", "z.txt", "a.jpg"), (first.entries + second.entries).map { it.name })
+
+        val refreshed = engine.browse(ref, offset = 0)
+        assertEquals(listOf("Camera", "a.jpg"), refreshed.entries.map { it.name })
+        assertEquals(listOf("z.txt"), engine.browse(ref, offset = 2).entries.map { it.name })
+    }
+
+    @Test
+    fun expiredListingsAndRevokedAccessAreCheckedOnLaterPages() {
+        val access = FakeDocumentTreeAccess()
+        var now = 0L
+        val engine = PhoneFilesEngine(access, pageSize = 2, nowNanos = { now })
+        val ref = "r1:primary:DCIM"
+        val file = access.docs.getValue("primary:DCIM/a.jpg")
+
+        engine.browse(ref, offset = 0)
+        access.docs[file.documentId] = file.copy(mtimeMs = 500L)
+        now += TimeUnit.MINUTES.toNanos(5)
+        assertEquals("z.txt", engine.browse(ref, offset = 2).entries.single().name)
+
+        access.docs.remove("primary:DCIM")
+        assertEquals(FOLDER_NO_LONGER_SHARED, engine.browse(ref, offset = 2).error)
     }
 
     @Test
@@ -106,18 +198,18 @@ class PhoneFilesTest {
         assertEquals(listOf("r1:primary:DCIM", "r2:primary:Documents"), top.entries.map { it.ref })
         assertTrue(top.entries.all { it.dir && it.size == null && it.mime == null })
 
-        // Shared root has path = [root.name] and parent = null; pages at pageSize = 2.
+        // Shared root has path = [root.name] and parent = null; pages at pageSize = 2 (folders first, then newest file).
         val dcimPage1 = engine.browse("r1:primary:DCIM", offset = 0)
         assertTrue(dcimPage1.ok)
         assertEquals(listOf("DCIM"), dcimPage1.path)
         assertNull(dcimPage1.parent)
         assertEquals(3, dcimPage1.total)
-        assertEquals(listOf("Camera", "a.jpg"), dcimPage1.entries.map { it.name })
+        assertEquals(listOf("Camera", "z.txt"), dcimPage1.entries.map { it.name })
 
         val dcimPage2 = engine.browse("r1:primary:DCIM", offset = 2)
         assertTrue(dcimPage2.ok)
         assertEquals(3, dcimPage2.total)
-        assertEquals(listOf("z.txt"), dcimPage2.entries.map { it.name })
+        assertEquals(listOf("a.jpg"), dcimPage2.entries.map { it.name })
 
         // Nested subfolder has path from shared root down and parent pointing one level up.
         val trips = engine.browse("r1:primary:DCIM/Camera/Trips", offset = 0)
@@ -215,7 +307,8 @@ class PhoneFilesTest {
         override fun isInsideTree(rootId: String, treeDocId: String, documentId: String): Boolean =
             documentId == treeDocId || documentId.startsWith("$treeDocId/")
         override fun stat(rootId: String, documentId: String): DocMeta? = docs[documentId]
-        override fun listChildren(rootId: String, documentId: String): List<DocMeta>? = children[documentId]
+        override fun listChildren(rootId: String, documentId: String): List<DocMeta>? =
+            children[documentId]?.map { docs[it.documentId] ?: it }
         override fun findDocumentPath(rootId: String, documentId: String): List<String>? = null
         override suspend fun openFile(rootId: String, documentId: String, meta: DocMeta): OutgoingFile? {
             val content = bytes[documentId] ?: return null

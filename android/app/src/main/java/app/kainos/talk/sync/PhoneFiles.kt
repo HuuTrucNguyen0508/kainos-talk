@@ -3,6 +3,7 @@ package app.kainos.talk.sync
 import android.content.Context
 import android.provider.DocumentsContract
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 internal const val FOLDER_NO_LONGER_SHARED = "folder no longer shared"
 
@@ -34,17 +35,27 @@ internal fun parseFileRef(ref: String): FileRef? {
 
 internal val BROWSE_ENTRY_ORDER: Comparator<BrowseEntry> =
     compareByDescending<BrowseEntry> { it.dir }
+        .thenByDescending { if (it.dir) null else it.mtimeMs }
         .thenBy { it.name.lowercase(Locale.ROOT) }
         .thenBy { it.name }
         .thenBy { it.ref }
+        .thenBy { it.mtimeMs }
+        .thenBy { it.size }
+        .thenBy { it.mime }
 
-/** Sorts folders first then by name case-insensitively, and returns the page plus total count. */
+/**
+ * Sorts folders first by name, then files newest first (files with no time last, ties by name),
+ * and returns the page plus total count.
+ */
 internal fun sortAndPage(
     entries: List<BrowseEntry>,
     offset: Int,
     pageSize: Int = SyncProtocol.MAX_BROWSE_ENTRIES,
 ): Pair<List<BrowseEntry>, Int> {
-    val sorted = entries.sortedWith(BROWSE_ENTRY_ORDER)
+    return pageOf(entries.sortedWith(BROWSE_ENTRY_ORDER), offset, pageSize)
+}
+
+private fun pageOf(sorted: List<BrowseEntry>, offset: Int, pageSize: Int): Pair<List<BrowseEntry>, Int> {
     val total = sorted.size
     val start = offset.coerceAtLeast(0)
     val page = if (start >= total) emptyList() else sorted.subList(start, start + minOf(pageSize, total - start))
@@ -112,8 +123,16 @@ internal interface DocumentTreeAccess {
 internal class PhoneFilesEngine(
     private val access: DocumentTreeAccess,
     private val pageSize: Int = SyncProtocol.MAX_BROWSE_ENTRIES,
+    private val nowNanos: () -> Long = System::nanoTime,
 ) : PhoneFileBrowser {
+    private data class FolderListing(val ref: FileRef, val entries: List<BrowseEntry>, val readAt: Long)
+
+    private val listingLifetime = TimeUnit.MINUTES.toNanos(5)
+    private var listing: FolderListing? = null
+
+    @Synchronized
     override fun browse(ref: String?, offset: Int): BrowseResult {
+        if (offset <= 0) listing = null
         if (ref == null) {
             val rootEntries = access.listRoots().mapNotNull { root ->
                 val formatted = FileRef(root.rootId, root.treeDocId).format()
@@ -147,23 +166,10 @@ internal class PhoneFilesEngine(
             ?: return BrowseResult.error("folder not found")
         if (!meta.isDir) return BrowseResult.error("not a folder")
 
-        val children = access.listChildren(root.rootId, parsed.documentId)
+        val cached = listing?.takeIf { it.ref == parsed && nowNanos() - it.readAt < listingLifetime }
+        val current = cached ?: readListing(parsed)?.also { listing = it }
             ?: return BrowseResult.error(if (isRoot) FOLDER_NO_LONGER_SHARED else "could not read folder")
-
-        val entries = children.mapNotNull { child ->
-            val childRef = FileRef(root.rootId, child.documentId).format()
-            val name = cleanBrowseName(child.name)
-            if (childRef.length > SyncProtocol.MAX_BROWSE_REF || name == null) return@mapNotNull null
-            BrowseEntry(
-                ref = childRef,
-                name = name,
-                dir = child.isDir,
-                size = if (child.isDir) null else child.size?.takeIf { it >= 0L },
-                mtimeMs = child.mtimeMs?.takeIf { it >= 0L },
-                mime = if (child.isDir) null else child.mime?.takeIf { it.isNotBlank() }?.take(SyncProtocol.MAX_MIME),
-            )
-        }
-        val (page, total) = sortAndPage(entries, offset, pageSize)
+        val (page, total) = pageOf(current.entries, offset, pageSize)
 
         val (path, parent) = if (isRoot) {
             listOf(root.name) to null
@@ -185,6 +191,24 @@ internal class PhoneFilesEngine(
         }
 
         return BrowseResult(ok = true, path = path, parent = parent, entries = page, total = total)
+    }
+
+    private fun readListing(ref: FileRef): FolderListing? {
+        val children = access.listChildren(ref.rootId, ref.documentId) ?: return null
+        val entries = children.mapNotNull { child ->
+            val childRef = FileRef(ref.rootId, child.documentId).format()
+            val name = cleanBrowseName(child.name)
+            if (childRef.length > SyncProtocol.MAX_BROWSE_REF || name == null) return@mapNotNull null
+            BrowseEntry(
+                ref = childRef,
+                name = name,
+                dir = child.isDir,
+                size = if (child.isDir) null else child.size?.takeIf { it >= 0L },
+                mtimeMs = child.mtimeMs?.takeIf { it >= 0L },
+                mime = if (child.isDir) null else child.mime?.takeIf { it.isNotBlank() }?.take(SyncProtocol.MAX_MIME),
+            )
+        }
+        return FolderListing(ref, entries.sortedWith(BROWSE_ENTRY_ORDER), nowNanos())
     }
 
     override fun validateFetch(ref: String): String? =

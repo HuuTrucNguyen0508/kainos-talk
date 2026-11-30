@@ -1,12 +1,12 @@
-import { BaseWindow, Menu, powerMonitor, clipboard, type MenuItemConstructorOptions, Notification, Tray, WebContentsView, app, dialog, ipcMain, nativeImage, nativeTheme, protocol, screen, session, shell, type IpcMainEvent, type WebContents } from 'electron';
+import { BaseWindow, Menu, net, powerMonitor, clipboard, type MenuItemConstructorOptions, Notification, Tray, WebContentsView, app, dialog, ipcMain, nativeImage, nativeTheme, protocol, screen, session, shell, type IpcMainEvent, type WebContents } from 'electron';
 import { realpathSync, statSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { basename, dirname, join, parse, relative, sep } from 'node:path';
-import { Channel, type CallStripState, parseDockIndex, parseDockSize, parseMenuPoint, type DockFrame, type DockSize, type MenuPoint, type Snapshot } from '../shared/ipc.ts';
+import { Channel, type CallStripState, parseDockIndex, parseDockSize, parseLampSpan, parseMenuPoint, type DockFrame, type DockSize, type LampSpan, type MenuPoint, type Snapshot } from '../shared/ipc.ts';
 import { parsePagePointer, type PagePointer } from '../shared/dock-edge.ts';
 import { moveService, successor, visibleServices } from '../shared/dock-order.ts';
 import { SERVICES, canHibernate, defaultAwayMode, findService, partitionFor, type AwayMode } from '../shared/services.ts';
-import { totalUnread, unreadLabel, windowTitle } from '../shared/unread.ts';
+import { NO_UNREAD, totalUnread, unreadLabel, windowTitle } from '../shared/unread.ts';
 import { markPng } from './app-icon.ts';
 import { DEFAULT_SIZE, MIN_SIZE, fitToDisplays, loadAppState, saveAppState, type AppState } from './app-state.ts';
 import { keepAway } from './away.ts';
@@ -36,7 +36,10 @@ import { NativeChannel, type NativeAppView } from '../shared/native-app.ts';
 import { claimingService, sharedLink } from './navigation.ts';
 import { openExternal } from './open-external.ts';
 import { createServiceRuntime, type ServiceRuntime } from './service-runtime.ts';
+import { parseOnlinePollInterval, parseRetryDelays, watchOnline } from './service-recovery.ts';
+import { NO_QUIET, quietAt, quietFor, quietLabel, silenced, turnedOff, untilQuietEnds, userQuietAt, withSharing, type QuietState, type UserQuiet } from './quiet.ts';
 import { shortcutFor } from './shortcuts.ts';
+import { flipTarget, nextUnread, previousAfterSwitch } from './tab-keys.ts';
 import { trayHostPresent } from './tray-host.ts';
 import { loginItem } from './login-item.ts';
 import { chromeUserAgent } from './user-agent.ts';
@@ -51,6 +54,10 @@ const CALL_STRIP_HEIGHT = 40;
 const SLEEP_AFTER_MS = Number(process.env.KAINOS_SLEEP_AFTER_MS) || 60_000;
 /** How long a page set to hibernate stays in the background before its page closes. */
 const HIBERNATE_AFTER_MS = Number(process.env.KAINOS_HIBERNATE_AFTER_MS) || 10 * 60_000;
+/** Backoff delays for automatic retry of failed tabs; the smoke test can adjust them. */
+const RETRY_DELAYS_MS = parseRetryDelays(process.env.KAINOS_RETRY_DELAYS_MS);
+/** How often to check net.isOnline() while at least one tab has a scheduled retry. */
+const ONLINE_CHECK_MS = parseOnlinePollInterval(process.env.KAINOS_ONLINE_POLL_MS);
 /** A window brought up this soon after the user picked a tab (a notification, a link) keeps that tab. */
 const PICKED_MS = 2_000;
 
@@ -102,6 +109,15 @@ async function start(): Promise<void> {
     startHibernated: SERVICES.filter((service) => service.startsHibernated).map((service) => service.id),
     optIn: SERVICES.filter((service) => service.optIn).map((service) => service.id),
   });
+  /**
+   * Quiet: no desktop notifications but calls. The user's own (from the tray) is saved; a screen
+   * share in any tab adds one of its own until it ends.
+   */
+  let quietState: QuietState = { ...NO_QUIET, user: state.quiet };
+  const quietNow = () => quietAt(quietState, Date.now());
+  const clockTime = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  /** The tab shown before the one on screen, for Ctrl+Tab. */
+  let previousTab: string | undefined;
   /** A service the user chose on Choose your apps. One that is off has no tab and no page. */
   const isOn = (serviceId: string) => state.enabledServiceIds.includes(serviceId);
   /** Services with no tab: hidden ones, and the ones switched off. */
@@ -194,8 +210,9 @@ async function start(): Promise<void> {
   /** Shows a desktop notification for a new text; a click opens that conversation, and a code gets a Copy button. */
   function notifyFromInbox(key: string, title: string, text: string): void {
     const muted = state.mutedServiceIds.includes('inbox');
-    if (muted || !Notification.isSupported()) {
-      app.emit('kainos-notification', { serviceId: 'inbox', kind: 'text', muted, notification: undefined });
+    const quiet = !muted && silenced('text', quietNow());
+    if (muted || quiet || !Notification.isSupported()) {
+      app.emit('kainos-notification', { serviceId: 'inbox', kind: 'text', muted, quiet, notification: undefined });
       return;
     }
     const code = findCode(text);
@@ -216,13 +233,14 @@ async function start(): Promise<void> {
       });
     }
     notification.show();
-    app.emit('kainos-notification', { serviceId: 'inbox', kind: 'text', muted, notification });
+    app.emit('kainos-notification', { serviceId: 'inbox', kind: 'text', muted, quiet, notification });
   }
   /** Shows a desktop notification for a recent missed call; a click opens Calls, and a numbered call gets Call back and Text back. */
   function notifyMissedCall(entry: CallEntry): void {
     const muted = state.mutedServiceIds.includes('inbox');
-    if (muted || !Notification.isSupported()) {
-      app.emit('kainos-notification', { serviceId: 'inbox', kind: 'missed-call', callId: entry.id, muted, notification: undefined });
+    const quiet = !muted && silenced('missed-call', quietNow());
+    if (muted || quiet || !Notification.isSupported()) {
+      app.emit('kainos-notification', { serviceId: 'inbox', kind: 'missed-call', callId: entry.id, muted, quiet, notification: undefined });
       return;
     }
     const rawNumber = entry.number?.trim() || null;
@@ -257,7 +275,7 @@ async function start(): Promise<void> {
       });
     }
     notification.show();
-    app.emit('kainos-notification', { serviceId: 'inbox', kind: 'missed-call', callId: entry.id, muted, notification });
+    app.emit('kainos-notification', { serviceId: 'inbox', kind: 'missed-call', callId: entry.id, muted, quiet, notification });
   }
   /** Opens Texts to write to a number: its conversation when there is one, else New text with it filled in. */
   function openTextTo(number: string, key: string | null): void {
@@ -288,7 +306,7 @@ async function start(): Promise<void> {
     if (action.failure === null) openTextTo(number, key);
   }
   /**
-   * A ringing call, unless Texts is muted. While Kainos Talk is the window in use it opens a
+   * A ringing call, unless Texts is muted; quiet lets it through. While Kainos Talk is the window in use it opens a
    * window of its own in the middle of the screen. Otherwise it is a desktop notification: a new
    * window would pull Kainos Talk's workspace over whatever is open, a game say.
    */
@@ -523,7 +541,11 @@ async function start(): Promise<void> {
   // After sleep, the network takes a moment to come back.
   powerMonitor.on('resume', () => driveBackup.woke());
   function notifyBackup(outcome: BackupOutcome, was: OutcomeKind): void {
-    if (!Notification.isSupported()) return;
+    const quiet = silenced('backup', quietNow());
+    if (quiet || !Notification.isSupported()) {
+      app.emit('kainos-notification', { serviceId: DRIVE_ID, kind: 'backup', muted: false, quiet, notification: undefined });
+      return;
+    }
     const kind = outcomeKind(outcome);
     const title =
       kind === 'ok'
@@ -537,6 +559,7 @@ async function start(): Promise<void> {
     const notification = new Notification({ title, body, icon: icons.plain });
     notification.on('click', () => showOnTab(DRIVE_ID));
     notification.show();
+    app.emit('kainos-notification', { serviceId: DRIVE_ID, kind: 'backup', muted: false, quiet, notification });
   }
   const homeRelative = (path: string) => (path === home ? '~' : path.startsWith(home + sep) ? `~${path.slice(home.length)}` : path);
   // Pictures stay as bytes in main; the inbox page shows them by URL, and no other session can.
@@ -557,6 +580,7 @@ async function start(): Promise<void> {
       localDir: __dirname,
       background: themeBackground(),
       hibernated: !isOn(service.id) || state.hibernatedServiceIds.includes(service.id),
+      retryDelaysMs: RETRY_DELAYS_MS,
       onChange: render,
       // Each page view goes into the window at startup and on every wake. Adding the dock page
       // again moves it back on top. (Inserting at an index crashes Electron 45 on start.)
@@ -600,6 +624,18 @@ async function start(): Promise<void> {
     runtimes.find((runtime) => runtime.view()?.webContents === contents || runtime.call()?.webContents === contents);
   runtimesReady = true;
 
+  /** Retries enabled tabs with a scheduled retry and resets their backoff (on wake or reconnect). */
+  const retryFailedTabs = () => {
+    if (win.isDestroyed()) return;
+    for (const runtime of runtimes) if (isOn(runtime.service.id)) runtime.retryIfFailed();
+  };
+  const onlineWatch = watchOnline({
+    isOnline: () => net.isOnline(),
+    intervalMs: ONLINE_CHECK_MS,
+    onOnline: retryFailedTabs,
+  });
+  powerMonitor.on('resume', retryFailedTabs);
+
   /** What the service does in the background: the user's pick in its menu, else its own default. */
   const awayMode = (runtime: ServiceRuntime): AwayMode => state.awayModes[runtime.service.id] ?? defaultAwayMode(runtime.service);
   const away = keepAway({
@@ -641,10 +677,63 @@ async function start(): Promise<void> {
   function trayMenu(): Menu {
     return Menu.buildFromTemplate([
       { label: `Show ${APP_NAME}`, click: showWindow },
+      {
+        label: 'Open next unread',
+        accelerator: 'CmdOrCtrl+J',
+        registerAccelerator: false,
+        enabled: nextUnreadTab() !== undefined,
+        click: () => {
+          const id = nextUnreadTab();
+          if (id) showOnTab(id);
+        },
+      },
       sendFilesItem(),
+      { type: 'separator' },
+      ...quietItems(),
       { type: 'separator' },
       { label: `Quit ${APP_NAME}`, click: () => app.quit() },
     ]);
+  }
+  /** What the tray menu shows that changes: rebuilt only when this does. */
+  let trayKey = '';
+
+  /** Quiet's choices, in the tray and the dock options: while it is on, until when, and Turn off quiet. */
+  function quietItems(): MenuItemConstructorOptions[] {
+    const now = quietNow();
+    const label = quietLabel(now, clockTime);
+    return [
+      ...(label ? [{ label, enabled: false }] : []),
+      { label: 'Quiet for 30 minutes', click: () => setUserQuiet(quietFor(30, Date.now())) },
+      { label: 'Quiet for 1 hour', click: () => setUserQuiet(quietFor(60, Date.now())) },
+      { label: 'Quiet until I turn it off', click: () => setUserQuiet(quietFor(undefined, Date.now())) },
+      ...(now ? [{ label: 'Turn off quiet', click: () => setUserQuiet(undefined) }] : []),
+    ];
+  }
+
+  /** Quiet from the tray, or none: Turn off quiet also ends the automatic quiet of a share on now. */
+  function setUserQuiet(user: UserQuiet | undefined): void {
+    quietState = user ? { ...quietState, user } : turnedOff(quietState);
+    updateState({ quiet: user }, 0);
+    scheduleQuietEnd();
+    render();
+  }
+  let quietTimer: NodeJS.Timeout | undefined;
+  function scheduleQuietEnd(): void {
+    clearTimeout(quietTimer);
+    const now = Date.now();
+    const user = userQuietAt(quietState.user, now);
+    if (user !== quietState.user) {
+      quietState = { ...quietState, user };
+      updateState({ quiet: user }, 0);
+    }
+    const wait = untilQuietEnds(user, now);
+    // Recheck the wall clock at least once a minute in case it jumps forward.
+    quietTimer = wait === undefined ? undefined : setTimeout(refreshQuietAfterTimeChange, Math.min(wait, 60_000));
+  }
+
+  function refreshQuietAfterTimeChange(): void {
+    scheduleQuietEnd();
+    render();
   }
 
   function snapshot(): Snapshot {
@@ -654,11 +743,13 @@ async function start(): Promise<void> {
       phone: phone ? { name: phone.name.slice(0, PHONE_NAME_MAX), connected: phone.connected === true, battery: phone.battery } : null,
       hiddenIds: state.hiddenServiceIds,
       texts: isOn('inbox'),
+      quiet: quietLabel(quietNow(), clockTime) ?? null,
       // Services switched off are left out altogether: they have no tab to hide or show.
       services: state.serviceOrder.filter(isOn).map(runtimeById).filter((runtime) => runtime !== undefined).map((runtime) => ({
         id: runtime.service.id,
         name: runtime.service.name,
         color: runtime.service.icon.color,
+        lit: runtime.service.icon.lit ?? runtime.service.icon.color,
         glyph: runtime.service.icon.glyph,
         paint: runtime.service.icon.paint,
         host: runtime.service.localPage ? '' : new URL(runtime.service.url).host,
@@ -675,10 +766,18 @@ async function start(): Promise<void> {
   const pagePointers = new Map<WebContents, PagePointer>();
   function clearPagePointer(contents: WebContents): void {
     pagePointers.delete(contents);
-    if (contents === shownContents(runtimeById(state.activeServiceId))) revealBy({ kind: 'page', at: 'away' });
+    if (contents === shownContents(runtimeById(state.activeServiceId))) revealBy({ kind: 'page', at: activePointer(contents) });
   }
   /** The dock page's centred group, as it last measured it. */
   let group: DockSize | undefined;
+  /** Where the dock page's pilot lamps are lit, as it last said; undefined with none. */
+  let lampSpan: LampSpan | undefined;
+  /** The dock view is only the lamps' strip, so the pointer over it is against the page's edge. */
+  let lampStripShown = false;
+  let lampPointer = false;
+  let chooserWasOpen = false;
+  /** Where the active page's pointer is: its own report, or against the edge over the lamps. */
+  const activePointer = (contents: WebContents | undefined): PagePointer => (lampPointer ? 'edge' : contents ? pagePointers.get(contents) ?? 'away' : 'away');
   /** Last DockFrame sent to the dock page, as JSON. */
   let sentFrame = '';
   const waits: Partial<Record<RevealPhase, number>> = REVEAL_TIMING;
@@ -700,16 +799,32 @@ async function start(): Promise<void> {
     const [width = 0, height = 0] = win.getContentSize();
     const active = runtimeById(state.activeServiceId);
     const activeContents = shownContents(active);
+    const appsOpen = apps !== undefined;
+    const chooserClosed = chooserWasOpen && !appsOpen;
+    chooserWasOpen = appsOpen;
+    if (chooserClosed && activeContents) {
+      pagePointers.delete(activeContents);
+      activeContents.send(Channel.resetPagePointer);
+    }
     // A desktop app's window covers whatever is under it, the dock too, and takes the pointer
     // that would bring an auto-hiding dock up; so on its tab the dock keeps its strip.
     const nativeActive = active?.service.nativeApp !== undefined;
-    feed({ kind: 'page', at: activeContents ? pagePointers.get(activeContents) ?? 'away' : 'away' });
+    feed({ kind: 'page', at: activePointer(activeContents) });
     // A service that is loading or failed stays hidden, so the dock page can show why.
     const activeReady = active?.status().kind === 'ready';
     // A page in HTML fullscreen (a video, a stream) covers the dock too.
     const activeFullscreen = active?.fullscreen() === true;
-    feed({ kind: 'active', active: !state.dockAlwaysShown && !nativeActive && activeReady && !activeFullscreen });
-    const placed = layoutBar({ width, height, activeReady, activeFullscreen, pinned: state.dockAlwaysShown || nativeActive, onScreen: onScreen(reveal.phase), group });
+    feed({ kind: 'active', active: !state.dockAlwaysShown && !nativeActive && activeReady && !activeFullscreen && !appsOpen, startHidden: chooserClosed });
+    // Fullscreen hides the dock even when Chromium keeps its last focused tab.
+    if (activeFullscreen) feed({ kind: 'keyboard', focused: false });
+    const placed = layoutBar({ width, height, activeReady, activeFullscreen, pinned: state.dockAlwaysShown || nativeActive, onScreen: onScreen(reveal.phase), group, lamps: lampSpan, appsOpen });
+    lampStripShown = placed.lamps && placed.chrome !== undefined;
+    if (lampPointer && !lampStripShown) {
+      lampPointer = false;
+      // The raised dock covers the strip. Keep the stationary pointer until the dock gets a mouseout.
+      if (reveal.active && raised(reveal.phase)) feed({ kind: 'dock-pointer', over: true });
+      feed({ kind: 'page', at: activePointer(activeContents) });
+    }
     // While the tab on screen has a call on, or the phone has one and the tab is not Texts (which
     // shows it in its call bar), the call strip sits at the top of the page's place (not over a
     // fullscreen video), and the call or the page fills the rest.
@@ -761,7 +876,7 @@ async function start(): Promise<void> {
     if (placed.chrome) chrome.setBounds(placed.chrome);
     chrome.setVisible(placed.chrome !== undefined);
     apps?.view.setBounds({ x: 0, y: 0, width, height });
-    const frame: DockFrame = { kind: placed.frame, raised: placed.frame !== 'float' || raised(reveal.phase), room: width };
+    const frame: DockFrame = { kind: placed.frame, raised: placed.frame !== 'float' || raised(reveal.phase), room: width, height, x: placed.chrome?.x ?? 0, lamps: placed.lamps };
     const key = JSON.stringify(frame);
     if (key !== sentFrame) {
       sentFrame = key;
@@ -807,6 +922,9 @@ async function start(): Promise<void> {
 
   function render(): void {
     if (win.isDestroyed()) return;
+    // A tab sharing the screen makes Kainos quiet until the share ends.
+    const sharing = runtimes.some((runtime) => isOn(runtime.service.id) && runtime.sharingScreen());
+    if (sharing !== quietState.sharing) quietState = withSharing(quietState, sharing);
     layout();
     const activeReady = runtimeById(state.activeServiceId)?.status().kind === 'ready';
     if (activeReady && readyActiveId !== state.activeServiceId) focusActiveService();
@@ -814,10 +932,21 @@ async function start(): Promise<void> {
     const total = totalUnread(runtimes.map((runtime) => runtime.unread()));
     win.setTitle(windowTitle(APP_NAME, total));
     const label = unreadLabel(total);
+    const quiet = quietLabel(quietNow(), clockTime);
     tray?.setImage(label ? icons.lamp : icons.plain);
-    tray?.setToolTip(label ? `${APP_NAME}: ${label === '•' ? 'new' : label} unread` : APP_NAME);
+    tray?.setToolTip([label ? `${APP_NAME}: ${label === '•' ? 'new' : label} unread` : APP_NAME, quiet].filter(Boolean).join('. '));
+    // The tray menu follows what is unread, quiet and the phone's link.
+    const menuKey = JSON.stringify([nextUnreadTab() !== undefined, quiet, sms?.state().phone?.connected === true]);
+    if (tray && menuKey !== trayKey) {
+      trayKey = menuKey;
+      tray.setContextMenu(trayMenu());
+    }
     dockContents.send(Channel.snapshot, snapshot());
     away.update();
+    onlineWatch.update(runtimes.some((runtime) => {
+      const status = runtime.status();
+      return isOn(runtime.service.id) && status.kind === 'failed' && status.retryAt !== undefined;
+    }));
   }
 
   let saveTimer: NodeJS.Timeout | undefined;
@@ -848,6 +977,7 @@ async function start(): Promise<void> {
       runtime.wake();
     }
     if (state.activeServiceId !== serviceId) {
+      previousTab = previousAfterSwitch(previousTab, state.activeServiceId, serviceId);
       const previous = shownContents(runtimeById(state.activeServiceId));
       if (previous) clearPagePointer(previous);
       updateState({ activeServiceId: serviceId });
@@ -968,6 +1098,10 @@ async function start(): Promise<void> {
 
   /** The services with a tab, in dock order; Ctrl+1..9 counts these. */
   const dockTabs = () => visibleServices(state.serviceOrder, offDock());
+  /** The tab Ctrl+J and the tray's Open next unread open; none while nothing is unread. */
+  function nextUnreadTab(): string | undefined {
+    return nextUnread(dockTabs(), state.activeServiceId, (id) => runtimeById(id)?.unread() ?? NO_UNREAD);
+  }
 
   /** Makes the service the tab at `index` among the dock's tabs, and saves the order. */
   function moveInDock(serviceId: string, index: number): void {
@@ -1204,6 +1338,7 @@ async function start(): Promise<void> {
         label: 'Theme',
         submenu: choices.map(({ id, name }) => ({ label: name, type: 'radio', checked: state.theme === id, click: () => chooseTheme(id) })),
       },
+      { label: 'Quiet', submenu: quietItems() },
       startAtLoginItem(),
       { type: 'separator' },
       sendFilesItem(),
@@ -1501,18 +1636,25 @@ async function start(): Promise<void> {
     if (runtime?.status().kind === 'ready') shownContents(runtime)?.focus();
   }
 
-  // Ctrl+1..9, Ctrl+Q, F5/Ctrl+R and F6 work wherever focus is: the dock or any service page.
-  // The digits follow the tabs as the dock shows them.
+  // Ctrl+1..9, Ctrl+J, Ctrl+Tab, Ctrl+Q, F5/Ctrl+R and F6 work wherever focus is: the dock or
+  // any service page. The digits follow the tabs as the dock shows them.
   function handleShortcuts(contents: WebContents): void {
     contents.on('before-input-event', (event, input) => {
       const tabs = dockTabs();
       const shortcut = shortcutFor(input, process.platform, tabs.length);
       if (!shortcut) return;
       event.preventDefault();
+      if (input.isAutoRepeat) return;
       if (shortcut.kind === 'quit') app.quit();
       else if (shortcut.kind === 'switch-pane') switchPane(contents);
       else if (shortcut.kind === 'reload') runtimeById(state.activeServiceId)?.reload(shortcut.ignoreCache);
-      else activate(tabs[shortcut.index]!);
+      else if (shortcut.kind === 'next-unread') {
+        const id = nextUnreadTab();
+        if (id) activate(id);
+      } else if (shortcut.kind === 'last-tab') {
+        const id = flipTarget(previousTab, state.activeServiceId, tabs);
+        if (id) activate(id);
+      } else activate(tabs[shortcut.index]!);
     });
   }
   handleShortcuts(dockContents);
@@ -1567,15 +1709,35 @@ async function start(): Promise<void> {
     group = size;
     layout();
   });
-  ipcMain.on(Channel.dockPointer, (event, over: unknown) => {
-    if (fromDock(event)) revealBy({ kind: 'dock-pointer', over: over === true });
+  ipcMain.on(Channel.dockLamps, (event, raw: unknown) => {
+    const span = fromDock(event) ? parseLampSpan(raw) : undefined;
+    if (span === undefined) return;
+    if (span?.x === lampSpan?.x && span?.width === lampSpan?.width) return;
+    lampSpan = span ?? undefined;
+    layout();
+  });
+  // Over the lamps' strip the pointer is where the page's bottom edge would have it: against the
+  // edge, which brings the dock up. It is not over the dock, which is not up to hold it there.
+  ipcMain.on(Channel.dockPointer, (event, raw: unknown) => {
+    if (!fromDock(event)) return;
+    const over = raw === true;
+    if (lampStripShown) {
+      lampPointer = over;
+      if (!over) feed({ kind: 'dock-pointer', over });
+      revealBy({ kind: 'page', at: activePointer(shownContents(runtimeById(state.activeServiceId))) });
+    } else if (!over || onScreen(reveal.phase)) {
+      revealBy({ kind: 'dock-pointer', over });
+    }
   });
   ipcMain.on(Channel.dockKeyboard, (event, focused: unknown) => {
     if (fromDock(event)) revealBy({ kind: 'keyboard', focused: focused === true });
   });
   ipcMain.on(Channel.dismissDock, (event) => {
     if (!fromDock(event)) return;
-    revealBy({ kind: 'dismiss' });
+    lampPointer = false;
+    feed({ kind: 'page', at: activePointer(shownContents(runtimeById(state.activeServiceId))) });
+    feed({ kind: 'dismiss' });
+    layout();
     switchPane(dockContents);
   });
   // Only the page on screen moves the dock; the others are hidden and see no pointer.
@@ -1583,7 +1745,7 @@ async function start(): Promise<void> {
     const at = parsePagePointer(raw);
     if (!at || !runtimeOf(event.sender)) return;
     pagePointers.set(event.sender, at);
-    if (event.sender === shownContents(runtimeById(state.activeServiceId))) revealBy({ kind: 'page', at });
+    if (event.sender === shownContents(runtimeById(state.activeServiceId))) revealBy({ kind: 'page', at: activePointer(event.sender) });
   });
 
   // The Texts page now: it has none while Texts is off, and a new one each time it is turned on.
@@ -1645,10 +1807,18 @@ async function start(): Promise<void> {
   forwardNotifications({
     runtimeFor: runtimeOf,
     isMuted: (id) => state.mutedServiceIds.includes(id),
+    quiet: quietNow,
+    ringing: (id) => {
+      const runtime = runtimeById(id);
+      return runtime?.service.calls === true && runtime.callPhase() === 'ringing';
+    },
     focusService: showOnTab,
     fallbackIcon: icons.plain,
   });
 
+  // A timed quiet saved before a restart ends at its time.
+  scheduleQuietEnd();
+  powerMonitor.on('resume', refreshQuietAfterTimeChange);
   try {
     tray = new Tray(icons.plain);
     tray.setToolTip(APP_NAME);
@@ -1660,7 +1830,12 @@ async function start(): Promise<void> {
 
   win.on('closed', () => {
     clearTimeout(revealTimer);
+    clearTimeout(quietTimer);
+    onlineWatch.stop();
+    powerMonitor.off('resume', retryFailedTabs);
+    powerMonitor.off('resume', refreshQuietAfterTimeChange);
     for (const runtime of runtimes) {
+      runtime.dispose();
       for (const contents of [runtime.call()?.webContents, runtime.view()?.webContents]) if (contents && !contents.isDestroyed()) contents.close();
     }
     if (!dockContents.isDestroyed()) dockContents.close();
@@ -1686,14 +1861,22 @@ async function start(): Promise<void> {
     if (state.maximized) win.maximize();
     win.show();
   });
-  // A dock page that crashed or reloaded drops any drag it had in progress.
-  dockContents.on('render-process-gone', () => revealBy({ kind: 'drag', active: false }));
-  // A fresh dock page has missed the frames sent while it loaded, and has no drag in progress.
-  dockContents.on('did-finish-load', () => {
+  function resetDockPage(clearLamps: boolean): void {
+    lampPointer = false;
+    if (clearLamps) lampSpan = undefined;
     sentFrame = '';
+    feed({ kind: 'page', at: activePointer(shownContents(runtimeById(state.activeServiceId))) });
+    feed({ kind: 'dock-pointer', over: false });
     feed({ kind: 'drag', active: false });
+    feed({ kind: 'keyboard', focused: false });
     layout();
+  }
+  dockContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) resetDockPage(true);
   });
+  dockContents.on('render-process-gone', () => resetDockPage(true));
+  // The new page may already have reported its own lamps before the load finishes.
+  dockContents.on('did-finish-load', () => resetDockPage(false));
 
   app.on('second-instance', showWindow);
   app.on('activate', showWindow);
@@ -1712,6 +1895,8 @@ async function start(): Promise<void> {
   // Stopping Texts stops the clipboard watcher; quitting has to as well, or wl-paste outlives Kainos.
   // A backup in progress stops too; the next run uploads what it missed.
   app.on('will-quit', () => {
+    onlineWatch.stop();
+    for (const runtime of runtimes) runtime.dispose();
     clipboardSync?.stop();
     driveBackup.stop();
   });

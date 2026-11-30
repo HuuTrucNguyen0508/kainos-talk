@@ -29,6 +29,7 @@ test('round-trips through the state file', () => {
       sendClipboard: false,
       driveBackupFolders: ['/home/me/Documents'],
       driveBackupLast: { at: 1_700_000_000_000, ok: true, sentBytes: 17, failed: 0 },
+      quiet: { kind: 'timed', endsAt: 1_800_000_000_000 },
     };
     saveAppState(file, state);
     assert.deepEqual(loadAppState(file, ids), state);
@@ -251,4 +252,21 @@ test("this PC's Drive folder name is kept once given, and never as a path", () =
   assert.equal('drivePc' in parseAppState({}, ids), false);
   assert.equal('drivePc' in parseAppState({ drivePc: '  ' }, ids), false);
   assert.equal('drivePc' in parseAppState({ drivePc: '../x' }, ids), false);
+});
+
+test('quiet is kept across a restart: timed, until turned off, or none', () => {
+  assert.deepEqual(parseAppState({ quiet: { kind: 'timed', endsAt: 1_800_000_000_000 } }, ids).quiet, { kind: 'timed', endsAt: 1_800_000_000_000 });
+  assert.deepEqual(parseAppState({ quiet: { kind: 'manual' } }, ids).quiet, { kind: 'manual' });
+  assert.equal('quiet' in parseAppState({ quiet: { kind: 'timed', endsAt: 'later' } }, ids), false);
+  assert.equal('quiet' in parseAppState({}, ids), false);
+  // Turned off, it is left out of the file.
+  const dir = mkdtempSync(join(tmpdir(), 'kainos-state-'));
+  try {
+    const file = join(dir, 'state.json');
+    saveAppState(file, { ...parseAppState({ quiet: { kind: 'manual' } }, ids), quiet: undefined });
+    assert.equal('quiet' in JSON.parse(readFileSync(file, 'utf8')), false);
+    assert.equal(loadAppState(file, ids).quiet, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

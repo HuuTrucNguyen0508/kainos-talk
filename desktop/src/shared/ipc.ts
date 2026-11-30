@@ -15,6 +15,8 @@ export const Channel = {
   unreadCounter: 'kainos:unread-counter',
   /** Service preload to main: what the page has going (PageActivity, or null for nothing). */
   pageActivity: 'kainos:page-activity',
+  /** Service preload to main: the page shares the screen (true) or stopped (false). */
+  screenShare: 'kainos:screen-share',
   /** Main to the dock: put keyboard focus on the active service's tab. */
   focusDock: 'kainos:focus-dock',
   focusCallStrip: 'kainos:focus-call-strip',
@@ -56,6 +58,8 @@ export const Channel = {
   callOpenTexts: 'kainos:call-open-texts',
   /** Dock to main: a tab drag started (true) or ended (false). */
   dockDrag: 'kainos:dock-drag',
+  /** Dock to main: the window strip its pilot lamps take (LampSpan), or null with none lit. */
+  dockLamps: 'kainos:dock-lamps',
 } as const;
 
 /**
@@ -87,12 +91,36 @@ export const DOCK_FLOAT = { margin: 16, bottom: 8 } as const;
  * How main places the dock page. `cover`: the whole window, a notice above the strip (the
  * active service is loading or failed). `strip`: the always-shown strip. `float`: the group
  * alone over the page, `raised` while shown and sliding away otherwise. `room` is the
- * window's width, which the group may not exceed.
+ * window's width, which the group may not exceed. `height` is the window's content height,
+ * and `x` is the view's left edge in the window.
+ * `lamps`: the dock is hidden or about to rise, so the pilot lamps are on show, and the view is
+ * only their strip (LampSpan) while any is lit.
  */
 export interface DockFrame {
   readonly kind: 'cover' | 'strip' | 'float';
   readonly raised: boolean;
   readonly room: number;
+  readonly height: number;
+  readonly x: number;
+  readonly lamps: boolean;
+}
+
+/** The pilot lamps' strip along the window's bottom edge, in pixels: a 4px core and its 1px bezel. */
+export const LAMP_HEIGHT = 5;
+
+/** Where the dock's pilot lamps are lit, in window pixels across, bezels included. */
+export interface LampSpan {
+  readonly x: number;
+  readonly width: number;
+}
+
+/** The dock page's lamp strip is untrusted input: null, or whole numbers in a sane range. */
+export function parseLampSpan(raw: unknown): LampSpan | null | undefined {
+  if (raw === null) return null;
+  if (typeof raw !== 'object') return undefined;
+  const { x, width } = raw as Record<string, unknown>;
+  const ok = (n: unknown, min: number): n is number => typeof n === 'number' && Number.isInteger(n) && n >= min && n <= 100_000;
+  return ok(x, -100_000) && ok(width, 1) ? { x, width } : undefined;
 }
 
 export interface DockSize {
@@ -119,18 +147,28 @@ export function parsePageActivity(raw: unknown): PageActivity | null {
   return raw === 'ringing' || raw === 'call' || raw === 'capture' ? raw : null;
 }
 
+/** The page's report is untrusted input: only true means it shares the screen. */
+export function parseScreenShare(raw: unknown): boolean {
+  return raw === true;
+}
+
 export type ServiceStatus =
   /** Its page is closed to free memory; opening its tab wakes it. */
   | { readonly kind: 'hibernated' }
   | { readonly kind: 'loading' }
   | { readonly kind: 'ready' }
-  | { readonly kind: 'failed'; readonly reason: string; readonly host: string };
+  | ({ readonly kind: 'failed'; readonly reason: string; readonly host: string } & (
+    | { readonly retryAt?: number; readonly retrying?: never }
+    | { readonly retryAt?: never; readonly retrying: true }
+  ));
 
 /** Everything the dock needs to draw one service. */
 export interface ServiceSnapshot {
   readonly id: string;
   readonly name: string;
   readonly color: string;
+  /** The pilot lamp's core on a dark theme (ServiceIcon.lit), else the tile colour. */
+  readonly lit: string;
   readonly glyph: string;
   readonly paint: 'stroke' | 'fill';
   /** The website's host, for the loading screen; empty for Kainos' own pages. */
@@ -158,6 +196,8 @@ export interface Snapshot {
   readonly phone: PhoneLink | null;
   /** Whether Texts is on; off, the dock has no phone island. */
   readonly texts: boolean;
+  /** While notifications are held back, why and until when ("Quiet until 14:30"); else null. */
+  readonly quiet: string | null;
 }
 
 /** The only API the dock page gets, exposed as window.kainos. */
@@ -182,6 +222,8 @@ export interface KainosApi {
   moveService(serviceId: string, index: number): void;
   /** A tab drag started or ended; an auto-hiding dock stays shown in between. */
   reportDrag(active: boolean): void;
+  /** Where the pilot lamps are lit, so main gives the hidden dock's view that strip. */
+  reportLamps(span: LampSpan | null): void;
 }
 
 export interface MenuPoint {

@@ -86,6 +86,8 @@ ul {
 }
 
 .mark-button {
+  --behind: var(--rail); /* what the button sits on; the quiet moon is cut out of the mark with it */
+  position: relative;
   display: grid;
   place-items: center;
   flex: none;
@@ -97,11 +99,43 @@ ul {
   background: none;
 }
 .mark-button:hover {
-  background: var(--well);
+  --behind: var(--well);
+  background: var(--behind);
 }
 .mark {
   width: 28px;
   height: 28px;
+}
+/* Quiet: a filled moon in the mark's own colour on its lower corner, cut out of the mark by a
+   ring of whatever is behind the button. Filled, so it is not the outlined moon of a hibernating
+   tab: this one is Kainos itself keeping quiet. */
+.quiet-mark {
+  position: absolute;
+  right: 2px;
+  bottom: 1px;
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: var(--behind);
+  box-shadow: 0 0 0 1.5px var(--behind);
+  color: var(--mark);
+  animation: quiet-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.quiet-mark[hidden] {
+  display: none;
+}
+.quiet-mark svg.moon {
+  width: 15px;
+  height: 15px;
+  fill: currentColor;
+}
+@keyframes quiet-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6) rotate(-30deg);
+  }
 }
 .divider {
   flex: none;
@@ -401,6 +435,78 @@ body[data-frame='float'] .tab::after {
   bottom: calc(-5px - var(--float-bottom));
 }
 
+/* ---------- Pilot lamps: who has unread, on the window's bottom edge while the dock is hidden ---------- */
+
+/* One small lit cap per service with unread, under where its tile sits when the dock comes up
+   (docs/pilot-lamps/spec.md). The row is laid out in window pixels (main.ts puts its left edge
+   at the window's, wherever the view is) and sits below the view's bottom edge, out of sight,
+   unless the lamps are on show: it sinks as the dock starts to rise and rises once it has slid
+   away. Only the floating dock has lamps. */
+.lamps {
+  position: fixed;
+  bottom: 0;
+  height: 5px;
+  pointer-events: none;
+  transform: translateY(5px);
+  transition: transform 110ms cubic-bezier(0.4, 0, 1, 1);
+}
+body:not([data-frame='float']) .lamps {
+  display: none;
+}
+body[data-lamps] .lamps {
+  transform: none;
+  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+/* The view is then only the lamps' strip: the pointer there reaches nothing, and a click does nothing. */
+body[data-lamps] .dock {
+  pointer-events: none;
+}
+/* A 4px core in its service's colour (the tile's on Daylight, the lit one on the dark themes)
+   and a 1px bezel round its top and sides; the view's edge cuts the bezel's bottom off. */
+.lamp {
+  position: absolute;
+  bottom: 0;
+  height: 4px;
+  border-radius: 2px 2px 0 0;
+  background: color-mix(in srgb, var(--lit) var(--lamp-lit), var(--brand));
+  box-shadow: 0 0 0 1px var(--lamp-bezel);
+}
+/* Lit while on show: it rises unlit, then its core warms to its colour. Once, never a loop. */
+.lamp[data-new] {
+  animation:
+    lamp-rise 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    lamp-warm 320ms linear 160ms backwards;
+}
+/* Unread with a number, or without: the width changes about a fixed centre. */
+.lamp[data-morph] {
+  transition:
+    left 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    width 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.lamp[data-out] {
+  transform: translateY(5px);
+  transition: transform 160ms cubic-bezier(0.4, 0, 1, 1);
+}
+@keyframes lamp-rise {
+  from {
+    transform: translateY(5px);
+  }
+}
+@keyframes lamp-warm {
+  from {
+    background: var(--lamp-bezel);
+  }
+}
+@media (forced-colors: active) {
+  .lamp,
+  .lamp[data-new] {
+    forced-color-adjust: none;
+    background: Highlight;
+    box-shadow: 0 0 0 1px Canvas;
+    animation: none;
+  }
+}
+
 /* ---------- Stage: the active service loading or failed, over the whole window ---------- */
 
 .stage {
@@ -444,6 +550,18 @@ body[data-frame='float'] .tab::after {
   max-width: 40ch;
   margin-top: 6px;
   color: var(--ink-soft);
+}
+.notice .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.notice .retry-note {
+  font-variant-numeric: tabular-nums;
 }
 .facts {
   display: grid;

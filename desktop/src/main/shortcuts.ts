@@ -1,5 +1,6 @@
 export interface KeyInput {
   readonly type: string;
+  readonly isComposing: boolean;
   /** The character the key types on the current layout. */
   readonly key: string;
   /** The physical key, layout-independent ("Digit1"); empty when unknown. */
@@ -18,22 +19,33 @@ export type Shortcut =
   /** F6: between the dock and the service page. */
   | { readonly kind: 'switch-pane' }
   /** F5 or Ctrl+R reloads the open service; with Shift (or Ctrl+F5), past the cache. */
-  | { readonly kind: 'reload'; readonly ignoreCache: boolean };
+  | { readonly kind: 'reload'; readonly ignoreCache: boolean }
+  /** Ctrl+J (Cmd+J on macOS): the next tab with something unread. */
+  | { readonly kind: 'next-unread' }
+  /** Ctrl+Tab, on every platform (Cmd+Tab is the system's): the tab shown before this one. */
+  | { readonly kind: 'last-tab' };
 
 /**
  * The app's own keys, wherever focus is. Digits match the physical key, so AZERTY's
- * unshifted number row ("&", "é", ...) works; Q matches the letter, as quit does everywhere.
+ * unshifted number row ("&", "é", ...) works; Q and J match the letter, as quit does everywhere.
+ *
+ * Every key here is taken from the pages, so each is one the web apps leave alone. Ctrl+Tab
+ * never reaches a page in a browser, so none relies on it. Ctrl+J is free in WhatsApp, Discord,
+ * Proton Mail, Messenger and Gmail (Discord's unread keys are Alt+Shift+arrows, WhatsApp's use
+ * Ctrl+Alt), and does nothing in a text field.
  */
 export function shortcutFor(input: KeyInput, platform: NodeJS.Platform, serviceCount: number): Shortcut | undefined {
-  if (input.type !== 'keyDown' || input.alt) return undefined;
+  if (input.type !== 'keyDown' || input.isComposing || input.alt) return undefined;
   const command = platform === 'darwin' ? input.meta && !input.control : input.control && !input.meta;
   const plain = !input.control && !input.meta;
   if (input.key === 'F5' && (plain || command)) return { kind: 'reload', ignoreCache: input.shift || command };
   if (command && input.key.toLowerCase() === 'r') return { kind: 'reload', ignoreCache: input.shift };
   if (input.shift) return undefined;
+  if (input.key === 'Tab') return input.control && !input.meta ? { kind: 'last-tab' } : undefined;
   if (plain) return input.key === 'F6' ? { kind: 'switch-pane' } : undefined;
   if (!command) return undefined;
   if (input.key.toLowerCase() === 'q') return { kind: 'quit' };
+  if (input.key.toLowerCase() === 'j') return { kind: 'next-unread' };
   const digit = input.code ? /^(?:Digit|Numpad)([1-9])$/.exec(input.code)?.[1] : /^[1-9]$/.exec(input.key)?.[0];
   if (digit === undefined) return undefined;
   const index = Number(digit) - 1;

@@ -2,7 +2,7 @@ import { CONTACTS_NOT_ALLOWED, MAX_SMS_TEXT, imageUrl, isPhoneNumber, mayHaveSen
 import type { CallEntry, Contact, SyncConversation, SyncMessage } from '../shared/sync-protocol.ts';
 import { callLabel, caller, clock, matchingCalls, timeline } from './calls.ts';
 import { findCode, groupCode } from '../shared/code.ts';
-import { matching, splitBySender, unreadIn } from './texts.ts';
+import { matching, matchingMessage, previewSnippet, splitBySender, titleMarks, unreadIn, type PreviewSnippet } from './texts.ts';
 import './inbox.css';
 
 declare global {
@@ -128,6 +128,19 @@ function preview(message: SyncMessage | undefined): string {
   return message?.outgoing ? `You: ${text}` : text;
 }
 
+function highlighted(snippet: PreviewSnippet): (string | Node)[] {
+  if (!snippet.ranges.length) return [snippet.text];
+  const nodes: (string | Node)[] = [];
+  let cursor = 0;
+  for (const range of snippet.ranges) {
+    if (range.start > cursor) nodes.push(snippet.text.slice(cursor, range.start));
+    nodes.push(el('mark', 'match', snippet.text.slice(range.start, range.end)));
+    cursor = range.end;
+  }
+  if (cursor < snippet.text.length) nodes.push(snippet.text.slice(cursor));
+  return nodes;
+}
+
 const STATUS: Record<string, string> = { sending: 'Sending', sent: 'Sent', confirmed: 'Delivered', failed: 'Not sent' };
 
 /** Puts the code on the clipboard and shows it worked on the control for a moment. */
@@ -174,6 +187,11 @@ let dialProblem: string | null = null;
 let newTextProblem: string | null = null;
 /** What the search box holds; both lists show matching conversations only. */
 let query = '';
+/** A message to scroll to and briefly highlight the next time its conversation renders. */
+let pendingJump: { readonly key: string; readonly messageId: string } | undefined;
+/** The bubble currently showing its search-jump highlight, so a re-render keeps it until it fades. */
+let foundBubble: { readonly key: string; readonly messageId: string; readonly timer: ReturnType<typeof setTimeout> } | undefined;
+const FOUND_HIGHLIGHT_MS = 2200;
 const drafts = new Map<string, string>();
 /** What the new-text form holds: it outlives the form, which is rebuilt each time it opens. */
 const newTextDraft = { to: '', body: '' };
@@ -482,14 +500,22 @@ function personRow(c: SyncConversation): HTMLLIElement {
   row.dataset.key = c.key;
   row.setAttribute('aria-current', String(c.key === openKey));
   row.toggleAttribute('data-unread', c.unread > 0);
-  const line = preview(c.messages.at(-1));
+  const matched = matchingMessage(c, query);
+  const shown = matched ?? c.messages.at(-1);
+  const line = matched
+    ? previewSnippet(matched.text, query, { lines: 1, prefix: matched.outgoing ? 'You: ' : '' })
+    : { text: preview(shown), ranges: [] };
+  const previewNode = el('span', 'row-text');
+  previewNode.append(...highlighted(line));
+  const title = el('span', 'row-title');
+  title.append(...highlighted(titleMarks(c.title, query)));
   const body = el('span', 'row-body');
   const side = el('span', 'row-side');
   side.append(count(c.unread));
-  body.append(el('span', 'row-title', c.title), el('span', 'row-time', rowTime(c.lastActivityMs)), el('span', 'row-text', line), side);
+  body.append(title, el('span', 'row-time', rowTime(matched ? matched.timeMs : c.lastActivityMs)), previewNode, side);
   row.append(avatar(c.title), body);
-  row.setAttribute('aria-label', `${c.title}${c.unread ? `, ${c.unread} unread` : ''}, ${line}`);
-  row.addEventListener('click', () => open(c.key));
+  row.setAttribute('aria-label', `${c.title}${c.unread ? `, ${c.unread} unread` : ''}, ${line.text}`);
+  row.addEventListener('click', () => open(c.key, false, matched?.id));
   li.append(row);
   return li;
 }
@@ -500,17 +526,23 @@ function noticeItem(c: SyncConversation): HTMLLIElement {
   li.dataset.key = c.key;
   li.setAttribute('aria-current', String(c.key === openKey));
   li.toggleAttribute('data-unread', c.unread > 0);
-  const last = c.messages.at(-1);
-  const text = messageText(last);
+  const matched = matchingMessage(c, query);
+  const shown = matched ?? c.messages.at(-1);
+  const line = matched ? previewSnippet(matched.text, query, { lines: 3 }) : { text: messageText(shown), ranges: [] };
   const opener = button('notice-open');
   opener.dataset.key = c.key;
-  opener.append(el('b', '', c.title));
-  opener.setAttribute('aria-label', `${c.title}${c.unread ? ', unread' : ''}: ${text}`);
-  opener.addEventListener('click', () => open(c.key));
-  const stamp = el('time', '', rowTime(c.lastActivityMs));
-  stamp.dateTime = new Date(c.lastActivityMs).toISOString();
-  li.append(el('span', 'dot'), opener, stamp, el('p', '', text));
-  const code = last && !last.outgoing ? findCode(last.text) : undefined;
+  const title = el('b');
+  title.append(...highlighted(titleMarks(c.title, query)));
+  opener.append(title);
+  opener.setAttribute('aria-label', `${c.title}${c.unread ? ', unread' : ''}: ${line.text}`);
+  opener.addEventListener('click', () => open(c.key, false, matched?.id));
+  const stampMs = matched ? matched.timeMs : c.lastActivityMs;
+  const stamp = el('time', '', rowTime(stampMs));
+  stamp.dateTime = new Date(stampMs).toISOString();
+  const paragraph = el('p');
+  paragraph.append(...highlighted(line));
+  li.append(el('span', 'dot'), opener, stamp, paragraph);
+  const code = shown && !shown.outgoing ? findCode(shown.text) : undefined;
   if (code) li.append(codeButton(code, 'chip'));
   return li;
 }
@@ -995,9 +1027,43 @@ function textWithCode(text: string, outgoing: boolean): (string | Node)[] {
 /** What the open conversation's thread was last built from, to skip rebuilding it unchanged. */
 let threadSignature = '';
 
+function clearFoundBubble(): void {
+  if (!foundBubble) return;
+  clearTimeout(foundBubble.timer);
+  foundBubble = undefined;
+  texts?.middle.querySelector<HTMLElement>('.bubble[data-found]')?.removeAttribute('data-found');
+}
+
+/** Scrolls a matched message into the middle of `.bubbles` and holds its highlight briefly. */
+function jumpToMessage(bubbles: HTMLElement, key: string, messageId: string): boolean {
+  const target = bubbles.querySelector<HTMLElement>(`.bubble[data-message-id="${CSS.escape(messageId)}"]`);
+  if (!target) return false;
+  const listRect = bubbles.getBoundingClientRect();
+  const bubbleRect = target.getBoundingClientRect();
+  if (listRect.height > 0) {
+    bubbles.scrollTop += bubbleRect.top - listRect.top - (listRect.height - bubbleRect.height) / 2;
+  } else {
+    target.scrollIntoView({ block: 'center' });
+  }
+  clearFoundBubble();
+  // Force reflow so jumping to the same bubble twice replays its highlight ring.
+  void target.offsetWidth;
+  target.dataset.found = '';
+  const timer = setTimeout(() => {
+    if (foundBubble?.timer === timer) foundBubble = undefined;
+    texts?.middle.querySelector<HTMLElement>('.bubble[data-found]')?.removeAttribute('data-found');
+  }, FOUND_HIGHLIGHT_MS);
+  foundBubble = { key, messageId, timer };
+  return true;
+}
+
 function renderThread(s: SmsState, middle: HTMLElement): void {
   const conversation = s.conversations.find((c) => c.key === openKey);
-  if (!conversation) return shownTab() === 'calls' ? renderDial(s, middle) : renderNewText(s, middle);
+  if (!conversation) {
+    pendingJump = undefined;
+    clearFoundBubble();
+    return shownTab() === 'calls' ? renderDial(s, middle) : renderNewText(s, middle);
+  }
   const sameThread = middle.dataset.key === conversation.key;
   const items = timeline(conversation.messages, s.calls, conversation.key);
   // Unread does not show in the thread; leaving it out keeps marking read from rebuilding it.
@@ -1011,7 +1077,15 @@ function renderThread(s: SmsState, middle: HTMLElement): void {
     items.filter((item) => item.kind === 'call'),
     callBlocked(s) ?? null,
   ]);
-  if (sameThread && signature === threadSignature) return;
+  if (sameThread && signature === threadSignature) {
+    if (pendingJump && pendingJump.key === conversation.key) {
+      const { messageId } = pendingJump;
+      pendingJump = undefined;
+      const existing = middle.querySelector<HTMLElement>('.bubbles');
+      if (existing) jumpToMessage(existing, conversation.key, messageId);
+    }
+    return;
+  }
   threadSignature = signature;
   const textarea = sameThread ? middle.querySelector('textarea') : null;
   const bubbles = el('ol', 'bubbles');
@@ -1034,7 +1108,11 @@ function renderThread(s: SmsState, middle: HTMLElement): void {
     }
     const message = item.message;
     const bubble = el('li', 'bubble');
+    bubble.dataset.messageId = message.id;
     bubble.toggleAttribute('data-out', message.outgoing);
+    if (foundBubble && foundBubble.key === conversation.key && foundBubble.messageId === message.id) {
+      bubble.dataset.found = '';
+    }
     if (conversation.isGroup && !message.outgoing && message.sender) bubble.append(el('span', 'bubble-from', message.sender));
     if (message.image) bubble.append(picture(message.image));
     const isLast = message === lastMessage;
@@ -1077,8 +1155,12 @@ function renderThread(s: SmsState, middle: HTMLElement): void {
     else textarea.setSelectionRange(...typing);
   }
   justPutBack = false;
-  if (atBottom) bubbles.scrollTop = bubbles.scrollHeight;
-  else bubbles.scrollTop = previousScroll!.scrollTop;
+  const jump = pendingJump && pendingJump.key === conversation.key ? pendingJump : undefined;
+  pendingJump = undefined;
+  if (!jump || !jumpToMessage(bubbles, conversation.key, jump.messageId)) {
+    if (atBottom) bubbles.scrollTop = bubbles.scrollHeight;
+    else bubbles.scrollTop = previousScroll!.scrollTop;
+  }
 }
 
 function composerFor(s: SmsState, conversation: SyncConversation, existing: HTMLTextAreaElement | null): HTMLElement {
@@ -1175,8 +1257,11 @@ function failureNote(failure: string, inBox: boolean, where: string, retryInBox:
 /**
  * Shows a conversation in the middle pane, or for none the new-text form (the call form in
  * Calls). Opened from the call log, the conversation keeps Calls in the left column.
+ * When `jumpMessageId` is given (from a search result), the thread lands on that bubble.
  */
-function open(key: string | undefined, fromCalls = false): void {
+function open(key: string | undefined, fromCalls = false, jumpMessageId?: string): void {
+  clearFoundBubble();
+  pendingJump = key && jumpMessageId ? { key, messageId: jumpMessageId } : undefined;
   openKey = key;
   const conversation = key ? state?.conversations.find((c) => c.key === key) : undefined;
   if (conversation && !fromCalls) tab = conversation.sender === 'service' ? 'notices' : 'people';
@@ -1243,7 +1328,7 @@ api.onShown((now) => {
 });
 api.onState(render);
 // A desktop notification was clicked: show that conversation, in its list.
-api.onOpenKey(open);
+api.onOpenKey((key) => open(key));
 // A missed-call notification was clicked: show the Calls list.
 api.onOpenCalls(() => {
   tab = 'calls';

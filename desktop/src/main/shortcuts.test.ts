@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { shortcutFor, type KeyInput } from './shortcuts.ts';
 
 const press = (key: string, code: string, mods: Partial<KeyInput> = {}): KeyInput => ({
-  type: 'keyDown', key, code, control: false, meta: false, alt: false, shift: false, ...mods,
+  type: 'keyDown', isComposing: false, key, code, control: false, meta: false, alt: false, shift: false, ...mods,
 });
 const ctrl = { control: true };
 
@@ -68,4 +68,29 @@ test('F5 and Ctrl+R reload the open service; Shift or Ctrl+F5 skips the cache', 
   assert.equal(shortcutFor(press('r', 'KeyR', { control: true, alt: true }), 'linux', 3), undefined);
   assert.equal(shortcutFor(press('F5', 'F5', { alt: true }), 'linux', 3), undefined);
   assert.equal(shortcutFor(press('F5', 'F5', { type: 'keyUp' }), 'linux', 3), undefined);
+});
+
+test('Ctrl+J opens the next unread tab, by the letter on the keyboard', () => {
+  assert.deepEqual(shortcutFor(press('j', 'KeyJ', ctrl), 'linux', 3), { kind: 'next-unread' });
+  assert.deepEqual(shortcutFor(press('J', 'KeyJ', ctrl), 'win32', 3), { kind: 'next-unread' });
+  assert.deepEqual(shortcutFor(press('j', 'KeyJ', { meta: true }), 'darwin', 3), { kind: 'next-unread' });
+  assert.equal(shortcutFor(press('j', 'KeyJ', { control: true, shift: true }), 'linux', 3), undefined);
+  assert.equal(shortcutFor(press('j', 'KeyJ', { control: true, alt: true }), 'linux', 3), undefined);
+  assert.equal(shortcutFor(press('j', 'KeyJ'), 'linux', 3), undefined);
+  assert.equal(shortcutFor(press('j', 'KeyJ', ctrl), 'darwin', 3), undefined);
+});
+
+test('Ctrl+Tab flips to the last tab, with Ctrl on every platform', () => {
+  assert.deepEqual(shortcutFor(press('Tab', 'Tab', ctrl), 'linux', 3), { kind: 'last-tab' });
+  assert.deepEqual(shortcutFor(press('Tab', 'Tab', ctrl), 'darwin', 3), { kind: 'last-tab' });
+  assert.equal(shortcutFor(press('Tab', 'Tab'), 'linux', 3), undefined, 'plain Tab moves focus in the page');
+  assert.equal(shortcutFor(press('Tab', 'Tab', { control: true, shift: true }), 'linux', 3), undefined);
+  assert.equal(shortcutFor(press('Tab', 'Tab', { meta: true }), 'darwin', 3), undefined);
+  assert.equal(shortcutFor(press('Tab', 'Tab', { control: true, type: 'keyUp' }), 'linux', 3), undefined);
+});
+
+test('IME composition leaves Ctrl+J and Ctrl+Tab for the page', () => {
+  const composing = { ...ctrl, isComposing: true };
+  assert.equal(shortcutFor(press('j', 'KeyJ', composing), 'linux', 3), undefined);
+  assert.equal(shortcutFor(press('Tab', 'Tab', composing), 'linux', 3), undefined);
 });

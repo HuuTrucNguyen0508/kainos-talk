@@ -5,6 +5,7 @@ import { DEFAULT_SERVERS, parseServers, type StreamroomServers } from '../shared
 import { isAwayMode, type AwayMode } from '../shared/services.ts';
 import { parseThemeChoice, type ThemeChoice } from '../shared/theme.ts';
 import { parseFolders, parseOutcome, type BackupOutcome } from './drive-backup.ts';
+import { parseUserQuiet, type UserQuiet } from './quiet.ts';
 
 export interface Rect {
   readonly x: number;
@@ -53,6 +54,8 @@ export interface AppState {
   readonly driveBackupLast?: BackupOutcome;
   /** This PC's folder in Drive, named when the first folder was picked. */
   readonly drivePc?: string;
+  /** The user's quiet from the tray: until a time, or until turned off. Kept across a restart. */
+  readonly quiet?: UserQuiet | undefined;
 }
 
 /** What the registry says about the services, for reading and defaulting the state. */
@@ -145,6 +148,7 @@ export function parseAppState(raw: unknown, serviceIds: readonly string[], rules
   const newcomers = (rules.startHibernated ?? []).filter((id) => !savedOrder.includes(id));
   const savedHibernated = Array.isArray(raw.hibernatedServiceIds) ? raw.hibernatedServiceIds : [];
   const driveBackupLast = parseOutcome(raw.driveBackupLast);
+  const quiet = parseUserQuiet(raw.quiet);
   return {
     bounds: parseRect(raw.bounds),
     maximized: raw.maximized === true,
@@ -166,6 +170,7 @@ export function parseAppState(raw: unknown, serviceIds: readonly string[], rules
     ...(parseFolders(raw.driveBackupSkipped).length > 0 && { driveBackupSkipped: parseFolders(raw.driveBackupSkipped) }),
     ...(driveBackupLast && { driveBackupLast }),
     ...(typeof raw.drivePc === 'string' && raw.drivePc.trim() !== '' && !/[\\/]/.test(raw.drivePc) && { drivePc: raw.drivePc }),
+    ...(quiet && { quiet }),
   };
 }
 

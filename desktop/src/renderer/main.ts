@@ -2,7 +2,8 @@ import { dropIndex, makeRoom } from '../shared/dock-order.ts';
 import { DOCK_FLOAT, type DockFrame, type DockSize, type KainosApi, type ServiceSnapshot, type Snapshot } from '../shared/ipc.ts';
 import type { PhoneBattery } from '../shared/sms.ts';
 import { unreadLabel } from '../shared/unread.ts';
-import { describe } from './describe.ts';
+import { describe, retryMessage } from './describe.ts';
+import { groupLeft, lampKind, lampSpan, placeLamps, tabStateKind, type LampKind, type LitTile } from './lamps.ts';
 import './styles.css';
 
 declare global {
@@ -18,6 +19,8 @@ const ICON = {
   bellOff: ['M7 16.5V11a5 5 0 0 1 10 0v5.5l1.5 2h-13z', 'M10.3 21h3.4', 'M4 4l16 16'],
   // A crescent moon: the service hibernates.
   moon: ['M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z'],
+  // A fuller crescent, filled: Kainos is quiet.
+  quiet: ['M10.83 3.58A9 9 0 1 0 20.92 13.67A7.5 7.5 0 0 1 10.83 3.58z'],
   linkOff: ['M3.5 9.5a12.5 12.5 0 0 1 17 0', 'M7 13.2a7.5 7.5 0 0 1 10 0', 'M12 17.4v.2', 'M4.5 3.5l15 17'],
   // A battery lying down, its terminal on the right; the level fills it from the left.
   battery: ['M4 7.5h13a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 15V9A1.5 1.5 0 0 1 4 7.5z', 'M21 10.5v3'],
@@ -169,20 +172,7 @@ function announceChanges(before: readonly string[], after: readonly string[], hi
 /** What the tab shows after the name: failed, phone offline, hibernating, a count, a dot, or muted. */
 function renderState(node: HTMLSpanElement, service: ServiceSnapshot, phoneOffline: boolean): void {
   const label = unreadLabel(service.unread);
-  const kind =
-    service.status.kind === 'failed'
-      ? 'failed'
-      : phoneOffline
-        ? 'offline'
-        : service.status.kind === 'hibernated'
-          ? 'asleep'
-          : service.unread.kind === 'count'
-            ? 'count'
-            : label
-              ? 'dot'
-              : service.muted
-                ? 'muted'
-                : '';
+  const kind = tabStateKind(service, phoneOffline);
   const key = `${kind}:${label}`;
   if (node.dataset.key === key) return;
   node.dataset.key = key;
@@ -422,11 +412,30 @@ function renderPhone(snapshot: Snapshot): void {
   phone.replaceChildren(icon(ICON.phone), element('b', '', link.name), element('span', 'dot'), battery ? batteryReading(battery) : element('span', '', status));
 }
 
+let retryTicker: ReturnType<typeof setInterval> | undefined;
+let retryNote: HTMLElement | undefined;
+let retryAt: number | undefined;
+
+function updateRetryNote(): void {
+  if (!retryNote) return;
+  const message = retryMessage(retryAt);
+  if (retryNote.textContent !== message) retryNote.textContent = message;
+}
+
 function renderStage(snapshot: Snapshot): void {
   const service = snapshot.services.find((candidate) => candidate.id === snapshot.activeId);
-  const key = service ? `${service.id}:${service.status.kind}:${service.status.kind === 'failed' ? service.status.reason : ''}` : '';
-  if (stage.dataset.key === key) return;
+  const failure = service?.status.kind === 'failed' ? service.status : undefined;
+  retryAt = failure?.retryAt;
+  const automatic = failure?.retrying === true || retryAt !== undefined;
+  const key = JSON.stringify([service?.id, service?.status.kind, failure?.host, failure?.reason, automatic]);
+  if (stage.dataset.key === key) {
+    updateRetryNote();
+    return;
+  }
   stage.dataset.key = key;
+  clearInterval(retryTicker);
+  retryTicker = undefined;
+  retryNote = undefined;
   stage.replaceChildren();
   // The active service is never left hibernating: opening its tab wakes it.
   if (!service || service.status.kind === 'ready' || service.status.kind === 'hibernated') return;
@@ -439,6 +448,14 @@ function renderStage(snapshot: Snapshot): void {
     const where = service.host ? `Connecting to ${service.host}. ` : '';
     body.append(element('h1', '', `Opening ${service.name}`), element('p', '', `${where}The other services stay open while you wait.`), element('div', 'signal'));
   } else {
+    const lead = automatic
+      ? element('p', 'retry-note', retryMessage(retryAt))
+      : element('p', '', 'Check your internet connection, then retry.');
+    if (automatic) {
+      lead.setAttribute('aria-hidden', 'true');
+      retryNote = lead;
+      retryTicker = setInterval(updateRetryNote, 1000);
+    }
     const facts = element('dl', 'facts');
     facts.append(element('dt', '', 'Address'), element('dd', '', service.status.host), element('dt', '', 'Error'), element('dd', '', service.status.reason));
     const retry = element('button', 'primary retry', 'Retry');
@@ -446,13 +463,15 @@ function renderStage(snapshot: Snapshot): void {
     retry.addEventListener('click', () => window.kainos.retry(service.id));
     const actions = element('div', 'actions');
     actions.append(retry, element('span', '', 'The other services are not affected.'));
-    body.append(element('h1', '', `${service.name} didn’t load`), element('p', '', 'Check your internet connection, then retry.'), facts, actions);
+    body.append(element('h1', '', `${service.name} didn’t load`), lead);
+    if (automatic) body.append(element('p', 'sr-only', 'Kainos will try again automatically.'));
+    body.append(facts, actions);
   }
   stage.append(notice);
 }
 
 /** How main has placed this page. Until it says, the strip across the whole view. */
-let frame: DockFrame = { kind: 'cover', raised: true, room: innerWidth };
+let frame: DockFrame = { kind: 'cover', raised: true, room: innerWidth, height: innerHeight, x: 0, lamps: false };
 /** The strip's side padding (styles.css .dock). */
 const STRIP_PAD = 10;
 let reportedSize = '';
@@ -475,15 +494,168 @@ function fitNames(): void {
   const box = group.getBoundingClientRect();
   const size: DockSize = { width: Math.ceil(box.width), height: Math.ceil(box.height) };
   const key = `${size.width}x${size.height}`;
+  renderLamps();
   if (key === reportedSize || size.width === 0) return;
   reportedSize = key;
   window.kainos.reportSize(size);
+}
+
+// ---------- Pilot lamps: who has unread, on the window's bottom edge while the dock is hidden ----------
+
+/** The spec's motion (docs/pilot-lamps/spec.md §5), in milliseconds: a lamp's rise, warm-up, and sink. */
+const LAMP_MOTION = { rise: 160, warm: 320, sink: 160 } as const;
+
+interface LampNode {
+  readonly node: HTMLSpanElement;
+  /** What the service has unread, which a kind change morphs between; a clamped lamp shows a nub whatever this is. */
+  unread: LampKind;
+  left: number;
+  width: number;
+  /** Set while it sinks away, its unread gone. */
+  sinking?: ReturnType<typeof setTimeout>;
+}
+const lampRow = element('div', 'lamps');
+lampRow.setAttribute('aria-hidden', 'true');
+document.body.append(lampRow);
+const lampNodes = new Map<string, LampNode>();
+/** Placed before the font has loaded, the tiles (and so the lamps) sit about 30px off. */
+let fontsLoaded = false;
+/** At start the lamps are simply there; only a lamp that lights later rises and warms up. */
+let lampsPlaced = false;
+let reportedLamps = '';
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+function lampNode(id: string, unread: LampKind): LampNode {
+  const node = element('span', 'lamp');
+  node.dataset.id = id;
+  lampRow.append(node);
+  return { node, unread, left: Number.NaN, width: Number.NaN };
+}
+
+/** Takes a lamp out; while the lamps are on show it sinks first, its strip kept till then. */
+function putOut(id: string, lamp: LampNode): void {
+  if (!frame.lamps || reducedMotion.matches) {
+    clearTimeout(lamp.sinking);
+    lamp.node.remove();
+    lampNodes.delete(id);
+    return;
+  }
+  if (lamp.sinking) return;
+  delete lamp.node.dataset.new;
+  lamp.node.dataset.out = '';
+  lamp.sinking = setTimeout(() => {
+    lamp.node.remove();
+    lampNodes.delete(id);
+    reportLamps();
+  }, LAMP_MOTION.sink);
+}
+
+function reportLamps(): void {
+  const span = lampSpan([...lampNodes.values()]);
+  const key = JSON.stringify(span);
+  if (key === reportedLamps) return;
+  if (frame.lamps) setPointer(false);
+  reportedLamps = key;
+  window.kainos.reportLamps(span);
+}
+
+/**
+ * One lamp per tab whose badge shows (a bar for a count, a nub for a dot), under its tile as the
+ * dock is laid out now, in window pixels. The dock's group is only lowered and faded while
+ * hidden, so its tiles keep their places across.
+ */
+function renderLamps(): void {
+  if (!current || !fontsLoaded) return;
+  const phoneOffline = current.phone !== null && !current.phone.connected;
+  const box = group.getBoundingClientRect();
+  const tiles: LitTile[] = [];
+  const services = new Map(current.services.map((service) => [service.id, service]));
+  for (const id of shownIds) {
+    const service = services.get(id);
+    const tile = tabs.get(id)?.button.querySelector('.tile');
+    const kind = service && lampKind(service, phoneOffline && id === 'inbox');
+    if (!kind || !tile) continue;
+    const at = tile.getBoundingClientRect();
+    tiles.push({ id, kind, centre: at.left + at.width / 2 - box.left });
+  }
+  const shown = list.getBoundingClientRect();
+  const placed = placeLamps(tiles, { start: shown.left - box.left, end: shown.right - box.left }, groupLeft(frame.room, box.width));
+  const animate = frame.lamps && lampsPlaced;
+  for (const lamp of placed) {
+    const service = services.get(lamp.id)!;
+    const unread = tiles.find((tile) => tile.id === lamp.id)!.kind;
+    let shownLamp = lampNodes.get(lamp.id);
+    if (shownLamp?.sinking) {
+      // Lit again while sinking: a fresh lamp takes its place.
+      clearTimeout(shownLamp.sinking);
+      shownLamp.node.remove();
+      shownLamp = undefined;
+    }
+    const lit = shownLamp ?? lampNode(lamp.id, unread);
+    lampNodes.set(lamp.id, lit);
+    const { node } = lit;
+    if (!shownLamp && animate) {
+      node.dataset.new = '';
+      setTimeout(() => delete node.dataset.new, LAMP_MOTION.rise + LAMP_MOTION.warm);
+    }
+    if (shownLamp && lit.unread !== unread && animate) {
+      node.dataset.morph = '';
+      setTimeout(() => delete node.dataset.morph, LAMP_MOTION.sink);
+    }
+    lit.unread = unread;
+    node.dataset.kind = lamp.kind;
+    node.style.setProperty('--brand', service.color);
+    node.style.setProperty('--lit', service.lit);
+    if (lit.left !== lamp.left) node.style.left = `${lamp.left}px`;
+    if (lit.width !== lamp.width) node.style.width = `${lamp.width}px`;
+    lit.left = lamp.left;
+    lit.width = lamp.width;
+  }
+  for (const [id, lamp] of lampNodes) if (!placed.some((lit) => lit.id === id)) putOut(id, lamp);
+  lampsPlaced = true;
+  reportLamps();
+}
+
+// A click on the lamps' strip does nothing, and that includes taking keyboard focus from the
+// page: the press focused this view, so it goes back the way Escape sends it.
+addEventListener(
+  'pointerdown',
+  () => {
+    if (frame.lamps) {
+      setPointer(false);
+      window.kainos.dismiss();
+    }
+  },
+  true,
+);
+
+/** The lamps row is laid out in window pixels: its left edge sits at the window's, wherever the view is. */
+function placeLampRow(): void {
+  lampRow.style.left = `${-frame.x}px`;
+  lampRow.style.width = `${frame.room}px`;
+}
+
+/** Quiet's mark: a moon on the Kainos mark's corner while notifications are held back. */
+const quietMark = element('span', 'quiet-mark');
+quietMark.hidden = true;
+quietMark.append(icon(ICON.quiet, 'moon'));
+let shownQuiet: string | null | undefined;
+function renderQuiet(quiet: string | null): void {
+  if (quiet === shownQuiet) return;
+  // Said only when it changes, not as the dock first loads.
+  if (shownQuiet !== undefined) announce(quiet ? `${quiet}. Notifications are held back, calls still ring.` : 'Quiet is off.');
+  shownQuiet = quiet;
+  quietMark.hidden = quiet === null;
+  const label = quiet ? `Dock options. ${quiet}` : 'Dock options';
+  options.setAttribute('aria-label', label);
+  options.title = label;
 }
 
 function render(snapshot: Snapshot): void {
   current = snapshot;
   renderTabs(snapshot);
   renderPhone(snapshot);
+  renderQuiet(snapshot.quiet);
   renderStage(snapshot);
   fitNames();
 }
@@ -491,6 +663,7 @@ function render(snapshot: Snapshot): void {
 // The dock options menu: from the mark, or a right-click on the dock's empty space. A keyboard
 // press opens it at the mark, as the service menus do.
 const options = document.getElementById('dock-options') as HTMLButtonElement;
+options.append(quietMark);
 options.addEventListener('click', (event) => window.kainos.openBarMenu(event.detail === 0 ? anchor(options) : undefined));
 dock.addEventListener('contextmenu', (event) => {
   event.preventDefault();
@@ -534,8 +707,8 @@ const setPointer = (over: boolean) => {
   pointerOver = over;
   window.kainos.reportPointer(over);
 };
+// Restoring or resizing the view can produce a mouseover at old coordinates.
 document.addEventListener('mousemove', () => setPointer(true), { passive: true });
-document.addEventListener('mouseover', () => setPointer(true), { passive: true });
 document.addEventListener('mouseout', (event) => {
   if (event.relatedTarget === null) setPointer(false);
 });
@@ -564,6 +737,7 @@ addEventListener(
       event.preventDefault();
       keyboardUse = false;
       keyboardReported = false;
+      if (frame.lamps) setPointer(false);
       window.kainos.dismiss();
     }
   },
@@ -592,18 +766,27 @@ window.kainos.onFocusDock(() => {
 });
 
 window.kainos.onFrame((next) => {
-  // A dock that moves, appears or goes away may do so under a still pointer, with no mouseout
-  // to follow; start over without it, and the next move over the dock reports it again.
-  if (next.kind !== frame.kind || next.raised !== frame.raised) setPointer(false);
+  // When the dock rises from the strip, the pointer is still inside the view.
+  const risingFromLamps = frame.lamps && next.kind === 'float' && next.raised;
+  const windowResizedOverLamps = frame.lamps && (next.room !== frame.room || next.height !== frame.height);
+  const changedMode = next.kind !== frame.kind || next.raised !== frame.raised || next.lamps !== frame.lamps;
+  if (windowResizedOverLamps || (changedMode && !risingFromLamps)) setPointer(false);
   frame = next;
   document.body.dataset.frame = next.kind;
   document.body.toggleAttribute('data-raised', next.raised);
+  document.body.toggleAttribute('data-lamps', next.lamps);
+  placeLampRow();
   fitNames();
 });
 document.documentElement.style.setProperty('--float-margin', `${DOCK_FLOAT.margin}px`);
 document.documentElement.style.setProperty('--float-bottom', `${DOCK_FLOAT.bottom}px`);
 
 addEventListener('resize', fitNames);
-void document.fonts.ready.then(fitNames);
+// A scrolled tab list moves its tiles, and with them their lamps.
+list.addEventListener('scroll', renderLamps, { passive: true });
+void document.fonts.ready.then(() => {
+  fontsLoaded = true;
+  fitNames();
+});
 window.kainos.onSnapshot(render);
 void window.kainos.getSnapshot().then(render);

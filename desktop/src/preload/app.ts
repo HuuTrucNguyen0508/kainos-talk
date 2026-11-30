@@ -23,6 +23,7 @@ const api: KainosApi = {
   dismiss: () => ipcRenderer.send(Channel.dismissDock),
   moveService: (serviceId, index) => ipcRenderer.send(Channel.moveService, serviceId, index),
   reportDrag: (active) => ipcRenderer.send(Channel.dockDrag, active === true),
+  reportLamps: (span) => ipcRenderer.send(Channel.dockLamps, span),
 };
 
 contextBridge.exposeInMainWorld('kainos', api);

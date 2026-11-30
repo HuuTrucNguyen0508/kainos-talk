@@ -3,7 +3,7 @@
 // DISPLAY or WAYLAND_DISPLAY, on a private D-Bus session that can activate nothing and whose
 // only tray host and notification server is test/fake-desktop-host.py, and links never open a
 // browser. Screenshots land in desktop/.verify/ (or KAINOS_VERIFY_DIR).
-import { _electron, type ElectronApplication, type Page } from 'playwright';
+import { _electron, type ElectronApplication, type Locator, type Page } from 'playwright';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import { createRequire } from 'node:module';
@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { callEntry, connectPaired, conversation, liveCall, startPairing, type FakeNode, type FakePhoneLink } from './fake-phone.ts';
 import { markPng } from '../src/main/app-icon.ts';
+import { Channel } from '../src/shared/ipc.ts';
 
 const desktop = fileURLToPath(new URL('..', import.meta.url));
 // KAINOS_VERIFY_DIR moves the screenshots elsewhere, for example to keep an earlier set.
@@ -195,6 +196,8 @@ function launch(profile: string, extra: { env?: Record<string, string>; args?: s
     args: ['--ozone-platform=headless', '--ozone-override-screen-size=1400,900', '--disable-gpu', '--mute-audio', ...(extra.args ?? []), ...(packaged ? [] : [desktop])],
     env: offDesktop({
       KAINOS_HIBERNATE_AFTER_MS: String(60 * 60_000),
+      // Keep the failed notice still during the five-theme contrast pass unless a section overrides it.
+      KAINOS_RETRY_DELAYS_MS: '60000',
       ...extra.env,
       KAINOS_USER_DATA: profile,
       KAINOS_BLOCK_EXTERNAL: '1',
@@ -426,12 +429,19 @@ const serviceFocused = (app: ElectronApplication, id: ServiceId) =>
   app.evaluate(({ BaseWindow }, index) => (BaseWindow.getAllWindows().find((w) => w.contentView.children.length > 0)!.contentView.children.filter((v) => !(v as Electron.WebContentsView).webContents.getURL().endsWith('/call-strip.html'))[index] as Electron.WebContentsView).webContents.isFocused(), SERVICE_IDS.indexOf(id));
 /** Index of the dock tab that has keyboard focus, or -1. */
 const dockFocus = (page: Page) => page.evaluate(() => [...document.querySelectorAll('.tab')].indexOf(document.activeElement as Element));
-/** The dock page's bounds in the window, or null while it is hidden. */
-const dockBounds = (app: ElectronApplication) =>
+/** The dock view's visible bounds, including its pilot lamps' 5px strip when lowered. */
+const dockViewBounds = (app: ElectronApplication) =>
   app.evaluate(({ BaseWindow }) => {
-    const view = BaseWindow.getAllWindows().find((w) => w.contentView.children.length > 0)!.contentView.children.filter((v) => !(v as Electron.WebContentsView).webContents.getURL().endsWith('/call-strip.html')).at(-1) as Electron.WebContentsView;
+    const view = BaseWindow.getAllWindows().find((w) => w.contentView.children.length > 0)!.contentView.children.find((v) => (v as Electron.WebContentsView).webContents.getURL().endsWith('/renderer/index.html')) as Electron.WebContentsView;
     return view.getVisible() ? view.getBounds() : null;
   });
+/** The full dock's bounds, or null when lowered. */
+const dockBounds = async (app: ElectronApplication) => {
+  const bounds = await dockViewBounds(app);
+  return bounds && bounds.height > LAMP_HEIGHT ? bounds : null;
+};
+/** The pilot lamps' strip along the window's bottom edge (shared/ipc.ts LAMP_HEIGHT). */
+const LAMP_HEIGHT = 5;
 const contentSize = (app: ElectronApplication) => app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().find((w) => w.contentView.children.length > 0)!.getContentSize() as [number, number]);
 /** The always-shown dock's strip, in pixels (shared/ipc.ts DOCK_HEIGHT). */
 const DOCK = 64;
@@ -441,11 +451,15 @@ const FLOAT = { margin: 16, bottom: 8 };
 /** Sends a pointer event through Electron's input pipeline to the dock page or a service page. */
 function pointer(app: ElectronApplication, target: 'dock' | ServiceId, type: 'mouseMove' | 'mouseLeave', x: number, y: number): Promise<void> {
   return app.evaluate(
-    ({ BaseWindow }, { index, type, x, y }) => {
-      const view = BaseWindow.getAllWindows().find((w) => w.contentView.children.length > 0)!.contentView.children.filter((v) => !(v as Electron.WebContentsView).webContents.getURL().endsWith('/call-strip.html')).at(index) as Electron.WebContentsView;
+    ({ BaseWindow, session }, { target, type, x, y }) => {
+      const win = BaseWindow.getAllWindows().find((window) => window.contentView.children.length > 0)!;
+      const views = win.contentView.children as Electron.WebContentsView[];
+      const partition = target === 'dock' ? undefined : session.fromPartition(`persist:service-${target}`);
+      const view = views.find(({ webContents }) => partition ? webContents.session === partition : webContents.getURL().endsWith('/renderer/index.html'));
+      if (!view) throw new Error(`No pointer target for ${target}`);
       view.webContents.sendInputEvent({ type: type as 'mouseMove', x: Math.round(x), y: Math.round(y) });
     },
-    { index: target === 'dock' ? -1 : SERVICE_IDS.indexOf(target), type, x, y },
+    { target, type, x, y },
   );
 }
 const raisedDock = (page: Page) => page.evaluate(() => document.body.dataset.frame === 'float' && document.body.hasAttribute('data-raised'));
@@ -497,6 +511,28 @@ async function pressShortcut(app: ElectronApplication, page: Page, target: 'dock
 }
 
 const tab = (page: Page, id: ServiceId) => page.locator(`.tab[data-id="${id}"]`);
+/** A non-pointer setup step, used when the test is about the service rather than the dock. */
+const activateTab = (page: Page, id: ServiceId) => page.evaluate((id) => window.kainos.activate(id), id);
+const dockLowered = (page: Page) => page.evaluate(() => document.body.dataset.frame === 'float' && !document.body.hasAttribute('data-raised'));
+async function clickInDock(app: ElectronApplication, page: Page, control: Locator, button: 'left' | 'right' = 'left'): Promise<void> {
+  if (await dockLowered(page) || !(await dockBounds(app))) throw new Error('Cannot click before the dock is shown');
+  await control.click({ button });
+}
+const clickTab = (app: ElectronApplication, page: Page, id: ServiceId) => clickInDock(app, page, tab(page, id));
+const rightClickTab = (app: ElectronApplication, page: Page, id: ServiceId) => clickInDock(app, page, tab(page, id), 'right');
+/** A shortcut for phone feature checks that run with the dock lowered. */
+async function clickInLoweredDock(app: ElectronApplication, page: Page, control: Locator): Promise<void> {
+  const lowered = await poll(async () => await dockLowered(page) && !(await dockBounds(app)), Boolean, 3000);
+  if (!lowered) throw new Error('Expected the dock to be lowered before dispatching a click');
+  await control.dispatchEvent('click');
+}
+async function revealActiveDock(app: ElectronApplication, page: Page): Promise<void> {
+  const frame = await page.evaluate(() => document.body.dataset.frame);
+  if (frame !== 'float') return;
+  const active = await activeTab(page);
+  const id = SERVICE_IDS.find((id) => id === active);
+  if (!id || !(await revealDock(app, page, id))) throw new Error(`Could not reveal the dock over ${active}`);
+}
 /** The dock's tabs, left to right, by service id. */
 const tabOrder = (page: Page) => page.locator('.tab').evaluateAll((items) => items.map((item) => (item as HTMLElement).dataset.id).join(' '));
 const activeTab = (page: Page) => page.evaluate(() => document.querySelector<HTMLElement>('.tab[aria-current="page"]')?.dataset.id ?? 'none');
@@ -507,9 +543,12 @@ const activeIndex = (page: Page) => page.locator('.tab').evaluateAll((items) => 
 /** What a dock tab shows after its name: "count:4", "dot:", "muted:", "failed:", "offline:" or ":" for nothing. */
 const tabState = (page: Page, id: ServiceId) => tab(page, id).locator('.state').evaluate((node) => `${(node as HTMLElement).dataset.kind ?? ''}:${node.querySelector('.count')?.textContent ?? ''}`);
 
-/** Screenshot of the whole window: every visible view (service, then the dock page) in order, each at its place. */
-async function screenshot(app: ElectronApplication, name: string): Promise<void> {
-  const dataUrl = await app.evaluate(async ({ BaseWindow, BrowserWindow }) => {
+/**
+ * Screenshot of the whole window: every visible view (service, then the dock page) in order, each
+ * at its place. `crop` keeps only that part of the window, enlarged `scale` times, pixels kept square.
+ */
+async function screenshot(app: ElectronApplication, name: string, crop?: { x: number; y: number; width: number; height: number; scale: number }): Promise<void> {
+  const dataUrl = await app.evaluate(async ({ BaseWindow, BrowserWindow }, crop) => {
     const win = BaseWindow.getAllWindows().find((w) => w.contentView.children.length > 0)!;
     const [width, height] = win.getContentSize();
     const background = win.getBackgroundColor();
@@ -525,14 +564,17 @@ async function screenshot(app: ElectronApplication, name: string): Promise<void>
     await canvas.loadURL('about:blank');
     const result: string = await canvas.webContents.executeJavaScript(`(async () => {
       const load = (src) => { const img = new Image(); img.src = src; return img.decode().then(() => img); };
-      const c = document.createElement('canvas'); c.width = ${width}; c.height = ${height};
-      const g = c.getContext('2d'); g.fillStyle = ${JSON.stringify(background)}; g.fillRect(0, 0, c.width, c.height);
+      const crop = ${JSON.stringify(crop ?? null)};
+      const c = document.createElement('canvas'); c.width = crop ? crop.width * crop.scale : ${width}; c.height = crop ? crop.height * crop.scale : ${height};
+      const g = c.getContext('2d'); g.imageSmoothingEnabled = false;
+      if (crop) { g.scale(crop.scale, crop.scale); g.translate(-crop.x, -crop.y); }
+      g.fillStyle = ${JSON.stringify(background)}; g.fillRect(0, 0, ${width}, ${height});
       for (const layer of ${JSON.stringify(layers)}) g.drawImage(await load(layer.url), layer.x, layer.y);
       return c.toDataURL('image/png');
     })()`);
     canvas.destroy();
     return result;
-  });
+  }, crop);
   const file = join(verify, `${name}.png`);
   writeFileSync(file, Buffer.from(dataUrl.split(',')[1]!, 'base64'));
   console.log(`      screenshot ${file}`);
@@ -563,7 +605,7 @@ function nextAppEvent<T>(app: ElectronApplication, event: string): Promise<T> {
         const timer = setTimeout(() => reject(new Error(`no ${name} event`)), 10_000);
         electronApp.once(name as 'ready', (payload: unknown) => {
           clearTimeout(timer);
-          const record = payload as { serviceId?: string; kind?: string; callId?: string; muted?: boolean; notification?: unknown };
+          const record = payload as { serviceId?: string; kind?: string; callId?: string; muted?: boolean; quiet?: boolean; notification?: unknown };
           (globalThis as Record<string, unknown>).__kainosLast = payload;
           resolve(
             typeof payload === 'string'
@@ -571,6 +613,7 @@ function nextAppEvent<T>(app: ElectronApplication, event: string): Promise<T> {
               : {
                   serviceId: record.serviceId,
                   muted: record.muted,
+                  ...(record.quiet !== undefined && { quiet: record.quiet }),
                   shown: Boolean(record.notification),
                   ...(record.kind !== undefined && { kind: record.kind }),
                   ...(record.callId !== undefined && { callId: record.callId }),
@@ -603,9 +646,21 @@ let pcRoom = '';
 async function main(): Promise<void> {
   mkdirSync(verify, { recursive: true });
   bus = await privateBus();
-  // KAINOS_SMOKE_ONLY=background runs just the background section, which takes about a minute.
+  // KAINOS_SMOKE_ONLY=background or self-healing runs just that section.
   if (process.env.KAINOS_SMOKE_ONLY === 'background') {
     await withBackgroundProfile();
+    return;
+  }
+  if (process.env.KAINOS_SMOKE_ONLY === 'self-healing') {
+    await withSelfHealingProfile();
+    return;
+  }
+  if (process.env.KAINOS_SMOKE_ONLY === 'quiet') {
+    await withQuietProfile();
+    return;
+  }
+  if (process.env.KAINOS_SMOKE_ONLY === 'lamps') {
+    await withLampsProfile();
     return;
   }
   const servers: Server[] = [];
@@ -625,7 +680,780 @@ async function main(): Promise<void> {
   } finally {
     rmSync(fresh, { recursive: true, force: true });
   }
+  await withSelfHealingProfile();
   await withBackgroundProfile();
+  await withQuietProfile();
+  await withLampsProfile();
+}
+
+/** Picks an unused localhost port so a service can fail with ERR_CONNECTION_REFUSED, then bind it later. */
+async function freeLocalPort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const { port } = probe.address() as AddressInfo;
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  return port;
+}
+
+/** Self-healing tabs: a tab that fails with a transient network error recovers on its own once reachable. */
+async function withSelfHealingProfile(): Promise<void> {
+  const profile = mkdtempSync(join(tmpdir(), 'kainos-smoke-heal-'));
+  const port = await freeLocalPort();
+  const origin = `http://localhost:${port}`;
+  let server: Server | undefined;
+  writeFileSync(
+    join(profile, 'kainos-state.json'),
+    JSON.stringify({
+      welcomed: true,
+      enabledServiceIds: ['inbox', 'streamroom'],
+      activeServiceId: 'streamroom',
+      hibernatedServiceIds: [],
+      streamroom: { current: origin },
+    }),
+  );
+  bus!.setTrayHost(true);
+  const app = await launch(profile, { env: { KAINOS_RETRY_DELAYS_MS: '3000,6000' } });
+  const roomTitle = () =>
+    app.evaluate(({ webContents, session }) => {
+      const ses = session.fromPartition('persist:service-streamroom');
+      const contents = webContents.getAllWebContents().find((c) => !c.isDestroyed() && c.session === ses && !c.getURL().startsWith('devtools:'));
+      return contents ? contents.executeJavaScript('document.title') : 'no page';
+    }) as Promise<string>;
+  try {
+    const page = await poll(async () => app.windows().find((w) => w.url().endsWith('/renderer/index.html')), Boolean, 20_000);
+    if (!page) throw new Error('dock page never opened (self-healing)');
+    await page.waitForSelector('.tab[data-id="streamroom"]');
+    const failed = await poll(() => status(page, 'streamroom'), (v) => v === 'failed', 15_000);
+    check(failed === 'failed', 'a tab whose server is down starts in the failed state', String(failed));
+    await page.waitForSelector('.notice[data-state="failed"]');
+    const note = await page.locator('.notice .retry-note').innerText();
+    const label = (await tab(page, 'streamroom').getAttribute('aria-label')) ?? '';
+    check(/^Trying again in \d+ s\.$/.test(note) && label.includes('trying again automatically'), 'a transient load failure tells the user when it will retry automatically', `${note} | ${label}`);
+
+    const stage = page.locator('#stage');
+    const accessibleNotice = await stage.ariaSnapshot();
+    check(
+      accessibleNotice.includes('Kainos will try again automatically.') && !accessibleNotice.includes('Trying again in'),
+      'the failed notice gives screen readers a static message without the countdown',
+      accessibleNotice.replace(/\s+/g, ' '),
+    );
+
+    // Withhold the response so the dock can be inspected while the automatic request is in flight.
+    const notice = await stage.locator('.notice').elementHandle();
+    const response = Promise.withResolvers<void>();
+    let requested = false;
+    server = createServer(async (_request, reply) => {
+      requested = true;
+      await response.promise;
+      reply.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      reply.end('<!doctype html><title>Healed room</title><h1>Healed room</h1>');
+    });
+    await new Promise<void>((resolve) => server!.listen(port, '127.0.0.1', resolve));
+    try {
+      const retryStarted = await poll(async () => requested, Boolean, 10_000);
+      const inFlight = await notice.evaluate((node) => ({
+        mounted: node.isConnected,
+        state: node.dataset.state,
+        note: node.querySelector('.retry-note')?.textContent,
+      }));
+      check(retryStarted && inFlight.mounted && inFlight.state === 'failed' && inFlight.note === 'Trying again…', 'an automatic retry keeps the failed notice mounted while the page loads', JSON.stringify(inFlight));
+    } finally {
+      response.resolve();
+    }
+    const healed = await poll(() => status(page, 'streamroom'), (v) => v === 'ready', 15_000);
+    const title = healed === 'ready' ? await poll(roomTitle, (t) => t === 'Healed room', 5000) : '';
+    check(healed === 'ready' && title === 'Healed room', 'a failed tab heals on its own once the server comes back', `${healed}, ${title}`);
+  } finally {
+    server?.close();
+    await shutdown(app);
+    rmSync(profile, { recursive: true, force: true });
+  }
+}
+
+/** Quiet and the tab keys, on a profile of their own: Texts with the fake phone, and a Streamroom stand-in. */
+async function withQuietProfile(): Promise<void> {
+  const profile = mkdtempSync(join(tmpdir(), 'kainos-smoke-quiet-'));
+  const roomServers: Server[] = [];
+  try {
+    await quietAndKeys(profile, await standInRoom('Quiet room', roomServers));
+  } finally {
+    for (const server of roomServers) server.close();
+    rmSync(profile, { recursive: true, force: true });
+  }
+}
+
+/** What a notification raised in this section came to. */
+interface Raised {
+  readonly serviceId: string;
+  readonly kind?: string;
+  readonly muted: boolean;
+  readonly quiet?: boolean;
+  readonly shown: boolean;
+}
+
+/**
+ * Ctrl+J walks the unread tabs and Ctrl+Tab flips back; the tray has Open next unread and the
+ * quiet choices; quiet holds notifications back but lets calls ring; a screen share brings quiet
+ * and its end takes it away; and quiet survives a restart.
+ */
+async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> {
+  const stateFile = join(profile, 'kainos-state.json');
+  const saved = () => JSON.parse(readFileSync(stateFile, 'utf8')) as { quiet?: { kind: string; endsAt?: number } };
+  writeFileSync(stateFile, JSON.stringify({
+    welcomed: true, enabledServiceIds: ['inbox', 'streamroom'], serviceOrder: ['inbox', 'streamroom'],
+    activeServiceId: 'inbox', hibernatedServiceIds: [], dockAlwaysShown: true, streamroom: { current: roomOrigin },
+    quiet: { kind: 'timed', endsAt: Date.now() - 60_000 },
+  }));
+  bus!.setTrayHost(true);
+  let app = await launch(profile);
+  /** Runs JavaScript in a service's page, found by its login partition. */
+  const inPage = <T>(id: 'inbox' | 'streamroom', code: string, gesture = false) =>
+    app.evaluate(
+      ({ webContents, session }, { id, code, gesture }) => {
+        const ses = session.fromPartition(`persist:service-${id}`);
+        const contents = webContents.getAllWebContents().find((c) => !c.isDestroyed() && c.session === ses && !c.getURL().startsWith('devtools:'));
+        return contents ? contents.executeJavaScript(code, gesture) : 'no page';
+      },
+      { id, code, gesture },
+    ) as Promise<T>;
+  /** Presses a key through Electron's input pipeline in the dock or a service page. */
+  const press = (where: 'dock' | 'inbox' | 'streamroom', keyCode: string) =>
+    app.evaluate(
+      ({ webContents, session }, { where, keyCode }) => {
+        const contents =
+          where === 'dock'
+            ? webContents.getAllWebContents().find((c) => c.getURL().endsWith('/renderer/index.html'))
+            : webContents.getAllWebContents().find((c) => !c.isDestroyed() && c.session === session.fromPartition(`persist:service-${where}`) && !c.getURL().startsWith('devtools:'));
+        contents!.sendInputEvent({ type: 'keyDown', keyCode, modifiers: ['control'] });
+        contents!.sendInputEvent({ type: 'keyUp', keyCode, modifiers: ['control'] });
+      },
+      { where, keyCode },
+    );
+  /** Records what the tray shows: its menu and tooltip, each time they are set. */
+  const watchTray = () =>
+    app.evaluate(({ Tray }) => {
+      const g = globalThis as Record<string, unknown>;
+      const setMenu = Tray.prototype.setContextMenu;
+      const setTip = Tray.prototype.setToolTip;
+      Tray.prototype.setContextMenu = function (this: Electron.Tray, menu: Electron.Menu | null) {
+        g.__trayMenu = menu;
+        return setMenu.call(this, menu);
+      };
+      Tray.prototype.setToolTip = function (this: Electron.Tray, tip: string) {
+        g.__trayTip = tip;
+        return setTip.call(this, tip);
+      };
+    });
+  /** The tray menu's items, a disabled one in brackets. */
+  const trayItems = () =>
+    app.evaluate(() => (((globalThis as Record<string, unknown>).__trayMenu as Electron.Menu | undefined)?.items ?? []).filter((item) => item.type !== 'separator').map((item) => (item.enabled ? item.label : `(${item.label})`)));
+  const trayTip = () => app.evaluate(() => String((globalThis as Record<string, unknown>).__trayTip ?? ''));
+  const clickTray = (label: string) =>
+    app.evaluate((_electron, label) => {
+      const item = ((globalThis as Record<string, unknown>).__trayMenu as Electron.Menu | undefined)?.items.find((candidate) => candidate.label === label);
+      item?.click();
+      return Boolean(item);
+    }, label);
+  /** Every notification event from here on, in order: a phone frame can beat a listener set up just before it. */
+  const recordRaised = () =>
+    app.evaluate(({ app: electronApp }) => {
+      const g = globalThis as Record<string, unknown>;
+      const all: unknown[] = [];
+      g.__raised = all;
+      electronApp.on('kainos-notification' as 'ready', (payload: unknown) => {
+        const record = payload as { serviceId: string; kind?: string; muted: boolean; quiet?: boolean; notification?: unknown };
+        all.push({ serviceId: record.serviceId, muted: record.muted, quiet: record.quiet, shown: Boolean(record.notification), ...(record.kind !== undefined && { kind: record.kind }) });
+      });
+    });
+  /** The next notification event after the `seen` first ones. */
+  const raisedAfter = async (seen: number): Promise<Raised | undefined> => {
+    const all = await poll(() => app.evaluate(() => (globalThis as Record<string, unknown>).__raised as Raised[]), (list) => list.length > seen, 10_000);
+    return all[seen];
+  };
+  const raisedCount = () => app.evaluate(() => ((globalThis as Record<string, unknown>).__raised as Raised[]).length);
+  const quietSaid = (page: Page) => page.evaluate(() => window.kainos.getSnapshot().then((snapshot) => snapshot.quiet));
+  const moonShown = (page: Page) => page.locator('#dock-options .quiet-mark').isVisible();
+  const dock = async () => {
+    const page = await poll(async () => app.windows().find((w) => w.url().endsWith('/renderer/index.html')), Boolean, 20_000);
+    if (!page) throw new Error('dock page never opened (quiet)');
+    page.setDefaultTimeout(20_000);
+    await page.waitForSelector('.tab[data-id="streamroom"]');
+    return page;
+  };
+  try {
+    const page = await dock();
+    await stubMenusAndDialogs(app);
+    await watchTray();
+    await recordRaised();
+    check(saved().quiet === undefined && (await quietSaid(page)) === null, 'launch clears an expired saved quiet');
+    for (const id of ['inbox', 'streamroom'] as const) check((await poll(() => status(page, id), (v) => v === 'ready', 30_000)) === 'ready', `${id} loads (quiet section)`);
+
+    // A phone, so Texts has unread texts and calls can ring.
+    const pairing = await startPairing(syncPort, 'Pixel 9');
+    await poll(() => inPage<string>('inbox', 'document.body.innerText'), (t) => t.includes(`${pairing.code.slice(0, 3)} ${pairing.code.slice(3)}`), 10_000);
+    await inPage('inbox', `document.querySelector('.primary').click(); 1`, true);
+    pairing.confirm();
+    const { deviceId } = await pairing.paired();
+    smsPhone = await connectPaired(syncPort, deviceId);
+    await poll(() => page.locator('#phone').innerText(), (t) => /Pixel 9/.test(t), 5000);
+
+    // Ctrl+J: the next tab with something unread, wrapping round; alone unread, the tab stays.
+    await inPage('streamroom', `document.title = '(3) Quiet room'; 1`);
+    await poll(() => tabState(page, 'streamroom'), (t) => t === 'count:3', 5000);
+    await press('dock', 'J');
+    check((await poll(() => activeTab(page), (id) => id === 'streamroom', 5000)) === 'streamroom', 'Ctrl+J opens the next tab with something unread (Streamroom)');
+    await press('streamroom', 'J');
+    await sleep(500);
+    check((await activeTab(page)) === 'streamroom', '... and with nothing unread elsewhere, it stays there');
+    const textNotified = await raisedCount();
+    smsPhone.send({ t: 'conversation', conversation: conversation('sms|0|s:dad', 'Dad', [{ id: 'd1', text: 'Call me back?', timeMs: Date.now() }]) });
+    const firstText = (await raisedAfter(textNotified))!;
+    check(firstText.shown && firstText.quiet === false, 'before quiet, a new text shows a notification', JSON.stringify(firstText));
+    await poll(() => tabState(page, 'inbox'), (t) => t === 'count:1', 5000);
+    await press('streamroom', 'J');
+    check((await poll(() => activeTab(page), (id) => id === 'inbox', 5000)) === 'inbox', 'Ctrl+J inside a page walks on round the dock to Texts');
+    await press('inbox', 'J');
+    check((await poll(() => activeTab(page), (id) => id === 'streamroom', 5000)) === 'streamroom', '... and on to Streamroom again');
+
+    // Ctrl+Tab: the tab shown before, and back.
+    await press('streamroom', 'Tab');
+    check((await poll(() => activeTab(page), (id) => id === 'inbox', 5000)) === 'inbox', 'Ctrl+Tab flips to the tab shown before (Texts)');
+    await press('dock', 'Tab');
+    check((await poll(() => activeTab(page), (id) => id === 'streamroom', 5000)) === 'streamroom', '... and Ctrl+Tab again flips back (Streamroom)');
+    const repeatConsumed = await app.evaluate(({ webContents }) => {
+      const dock = webContents.getAllWebContents().find((c) => c.getURL().endsWith('/renderer/index.html'));
+      let prevented = false;
+      dock?.emit('before-input-event', { preventDefault: () => { prevented = true; } }, {
+        type: 'keyDown', key: 'Tab', code: 'Tab', control: true, meta: false, alt: false, shift: false,
+        isAutoRepeat: true, isComposing: false,
+      });
+      return prevented;
+    });
+    check(repeatConsumed && (await activeTab(page)) === 'streamroom', 'holding Ctrl+Tab consumes repeats and keeps the active tab');
+
+    // The tray: Open next unread, and the quiet choices.
+    const items = await poll(trayItems, (all) => all.includes('Open next unread'), 5000);
+    check(
+      JSON.stringify(items) === '["Show Kainos Talk","Open next unread","Send files to phone…","Quiet for 30 minutes","Quiet for 1 hour","Quiet until I turn it off","Quit Kainos Talk"]',
+      'the tray has Open next unread and the three quiet choices',
+      JSON.stringify(items),
+    );
+    check(await clickTray('Open next unread'), 'clicking Open next unread in the tray...');
+    check((await poll(() => activeTab(page), (id) => id === 'inbox', 5000)) === 'inbox', '... opens the next unread tab (Texts)');
+    await inPage('streamroom', `document.title = 'Quiet room'; 1`);
+    smsPhone.send({ t: 'conversation', conversation: conversation('sms|0|s:dad', 'Dad', [{ id: 'd1', text: 'Call me back?', timeMs: Date.now() - 60_000 }], 0) });
+    const nothing = await poll(trayItems, (all) => all.includes('(Open next unread)'), 5000);
+    check(nothing.includes('(Open next unread)'), 'with nothing unread, Open next unread is greyed out', JSON.stringify(nothing));
+
+    // Quiet for 30 minutes: the tooltip and the dock say so, and it is saved with its end.
+    check(!(await moonShown(page)) && (await quietSaid(page)) === null, 'before quiet, the dock has no moon');
+    const before = Date.now();
+    await clickTray('Quiet for 30 minutes');
+    const said = await poll(() => quietSaid(page), (q) => q !== null, 5000);
+    check(/^Quiet until \d{1,2}:\d{2}/.test(said ?? ''), 'Quiet for 30 minutes turns quiet on, until a clock time', String(said));
+    check(await poll(() => moonShown(page), Boolean, 5000), '... a moon appears on the Kainos mark in the dock');
+    const label = await page.locator('#dock-options').getAttribute('aria-label');
+    check(label === `Dock options. ${said}`, '... and the mark says so to screen readers', String(label));
+    const tip = await poll(trayTip, (t) => t.includes('Quiet until'), 5000);
+    check(tip === `Kainos Talk. ${said}`, '... and so does the tray tooltip', tip);
+    const endsAt = saved().quiet?.endsAt ?? 0;
+    check(saved().quiet?.kind === 'timed' && endsAt >= before + 30 * 60_000 && endsAt <= Date.now() + 30 * 60_000, '... saved with its end time', JSON.stringify(saved().quiet));
+    check((await trayItems()).includes('Turn off quiet') && (await trayItems()).includes(`(${said})`), 'while quiet, the tray says until when and offers Turn off quiet', JSON.stringify(await trayItems()));
+    for (const name of ['Bakelite', 'Daylight']) {
+      await pickTheme(app, page, name);
+      await poll(() => page.evaluate(() => document.documentElement.dataset.theme ?? ''), (t) => t === themeId(name), 3000);
+      // Without the focus ring the menu's keyboard opening leaves on the mark.
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await sleep(300);
+      await screenshot(app, `quiet-mark-${themeId(name)}`);
+      const close = join(verify, `quiet-mark-${themeId(name)}-dock.png`);
+      await page.locator('.island.services').screenshot({ path: close });
+      console.log(`      screenshot ${close}`);
+    }
+    await pickTheme(app, page, 'Match system');
+
+    // Quiet holds back a tab's notification, a text and a missed call...
+    const busBefore = bus!.notifications.length;
+    const held = await raisedCount();
+    await inPage('streamroom', `new Notification('Quiet test', { body: 'shh' }); 1`);
+    const heldPage = (await raisedAfter(held))!;
+    check(heldPage.serviceId === 'streamroom' && heldPage.quiet === true && !heldPage.shown, 'during quiet, a tab’s notification is not shown', JSON.stringify(heldPage));
+    const heldText = await raisedCount();
+    smsPhone.send({ t: 'conversation', conversation: conversation('sms|0|s:dad', 'Dad', [{ id: 'd2', text: 'Quiet text', timeMs: Date.now() }]) });
+    const textHeld = (await raisedAfter(heldText))!;
+    check(textHeld.kind === 'text' && textHeld.quiet === true && !textHeld.shown, '... nor a new text', JSON.stringify(textHeld));
+    const heldMiss = await raisedCount();
+    smsPhone.send({ t: 'callLog', calls: [callEntry('quiet-miss', 'missed', { timeMs: Date.now() - 5000 })] });
+    const missHeld = (await raisedAfter(heldMiss))!;
+    check(missHeld.kind === 'missed-call' && missHeld.quiet === true && !missHeld.shown, '... nor a missed call', JSON.stringify(missHeld));
+    await sleep(1000);
+    const reached = bus!.notifications.slice(busBefore).map((n) => n.summary);
+    check(reached.length === 0, '... none of them reaches the notification server', JSON.stringify(reached));
+
+    // ... but a call rings through: the phone's, and a tab ringing for one.
+    await app.evaluate(({ BaseWindow }) => void BaseWindow.getAllWindows().find((w) => w.contentView.children.length > 0)!.emit('blur'));
+    smsPhone.send({ t: 'call', call: liveCall('quiet-call', 'ringing', { name: 'Dad', number: '+33 6 11 22 33 44' }) });
+    const rang = await poll(async () => bus!.notifications.find((n) => n.summary === 'Dad is calling'), Boolean, 5000);
+    check(rang !== undefined, 'during quiet, a ringing phone call still shows', JSON.stringify(rang));
+    smsPhone.send({ t: 'call', call: null });
+    const ringtone = await inPage<string>(
+      'streamroom',
+      `(() => {
+        const rate = 8000, samples = rate;
+        const bytes = new Uint8Array(44 + samples * 2);
+        const view = new DataView(bytes.buffer);
+        const text = (at, s) => [...s].forEach((c, i) => bytes[at + i] = c.charCodeAt(0));
+        text(0, 'RIFF'); view.setUint32(4, 36 + samples * 2, true); text(8, 'WAVEfmt ');
+        view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+        view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+        text(36, 'data'); view.setUint32(40, samples * 2, true);
+        const ring = new Audio(URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' })));
+        ring.loop = true;
+        window.__ring = ring;
+        return ring.play().then(() => 'playing', (e) => e.name);
+      })()`,
+      true,
+    );
+    const ringingTab = await poll(() => inPage<boolean>('streamroom', '!window.__ring.paused && window.__ring.readyState >= 3'), Boolean, 5000);
+    await sleep(500);
+    const webCall = await raisedCount();
+    await inPage('streamroom', `new Notification('Incoming call', { body: 'Room call' }); 1`);
+    const webRang = (await raisedAfter(webCall))!;
+    check(ringtone === 'playing' && ringingTab && webRang.shown && webRang.quiet === false, '... and so does a tab’s notification while the tab rings for a call', JSON.stringify({ ringtone, ringingTab, webRang }));
+    await inPage('streamroom', `window.__ring.pause(); 1`);
+
+    // Simulate resuming after the wall-clock deadline, without sleeping the host.
+    await app.evaluate(({ powerMonitor }, expires) => {
+      const now = Date.now;
+      try {
+        Date.now = () => expires + 1000;
+        powerMonitor.emit('resume');
+      } finally {
+        Date.now = now;
+      }
+    }, endsAt);
+    check((await poll(() => moonShown(page), (shown) => !shown, 5000)) === false && (await quietSaid(page)) === null
+      && !(await trayTip()).includes('Quiet') && !(await trayItems()).includes('Turn off quiet')
+      && saved().quiet === undefined, 'resume past the deadline clears quiet from the dock, tray, and saved state');
+
+    // Turn off quiet: the moon goes, and the saved quiet with it.
+    await clickTray('Quiet for 30 minutes');
+    await poll(() => moonShown(page), Boolean, 5000);
+    await clickTray('Turn off quiet');
+    check((await poll(() => quietSaid(page), (q) => q === null, 5000)) === null && !(await moonShown(page)), 'Turn off quiet ends quiet, and the moon goes');
+    check(saved().quiet === undefined, '... and nothing of it is saved', JSON.stringify(saved().quiet));
+
+    // A screen share brings quiet, and its end takes it away. The handler shares the page's own
+    // frame, standing in for the system's screen picker.
+    await app.evaluate(({ session }) => session.fromPartition('persist:service-streamroom').setDisplayMediaRequestHandler((request, callback) => callback({ video: request.frame! })));
+    const shared = await inPage<string>('streamroom', `navigator.mediaDevices.getDisplayMedia({ video: true }).then((s) => { window.__share = s; return s.getVideoTracks()[0].readyState; }, (e) => e.name + ': ' + e.message)`, true);
+    check(shared === 'live', 'a tab can start a (stand-in) screen share', shared);
+    const sharing = await poll(() => quietSaid(page), (q) => q !== null, 5000);
+    check(sharing === 'Quiet while you share your screen' && (await moonShown(page)), 'sharing the screen turns quiet on by itself', String(sharing));
+    const duringShare = await raisedCount();
+    await inPage('streamroom', `new Notification('Shared screen test'); 1`);
+    const shareHeld = (await raisedAfter(duringShare))!;
+    check(shareHeld.quiet === true && !shareHeld.shown, '... so a notification during the share is not shown', JSON.stringify(shareHeld));
+    await inPage('streamroom', `window.__share.getTracks().forEach((t) => t.stop()); 1`);
+    check((await poll(() => quietSaid(page), (q) => q === null, 6000)) === null && !(await moonShown(page)), 'the share ending turns the automatic quiet off');
+
+    // Until I turn it off lasts across a restart.
+    await clickTray('Quiet until I turn it off');
+    await poll(() => quietSaid(page), (q) => q !== null, 5000);
+    check(saved().quiet?.kind === 'manual', 'Quiet until I turn it off is saved', JSON.stringify(saved().quiet));
+  } finally {
+    smsPhone?.close();
+    smsPhone = undefined;
+    await shutdown(app);
+  }
+  app = await launch(profile);
+  try {
+    const page = await dock();
+    const kept = await poll(() => quietSaid(page), (q) => q !== null, 5000);
+    check(kept === 'Quiet until you turn it off' && (await moonShown(page)), 'after a restart, quiet is still on until turned off', String(kept));
+  } finally {
+    await shutdown(app);
+  }
+}
+
+/** The pilot lamps section, on a profile and a Streamroom stand-in of its own. */
+async function withLampsProfile(): Promise<void> {
+  const profile = mkdtempSync(join(tmpdir(), 'kainos-smoke-lamps-'));
+  const roomServers: Server[] = [];
+  try {
+    await pilotLamps(profile, await standInRoom('Lamps room', roomServers));
+  } finally {
+    for (const server of roomServers) server.close();
+    rmSync(profile, { recursive: true, force: true });
+  }
+}
+
+/** One lit lamp as the dock page draws it: its core's window x and width, and its colours. */
+interface ShownLamp {
+  readonly id: string;
+  readonly kind: string;
+  readonly left: number;
+  readonly width: number;
+}
+
+/**
+ * Pilot lamps: with the dock hidden, Texts (counted) and Streamroom (unread without a number)
+ * each light a lamp on the bottom edge under their tiles, in a view no bigger than the lamps;
+ * they sink as the dock comes up and come back when it goes; the pointer over them brings the
+ * dock up as the edge does; none show with the dock always shown.
+ */
+async function pilotLamps(profile: string, roomOrigin: string): Promise<void> {
+  writeFileSync(join(profile, 'kainos-state.json'), JSON.stringify({
+    welcomed: true, enabledServiceIds: ['inbox', 'streamroom'], serviceOrder: ['inbox', 'streamroom'],
+    activeServiceId: 'inbox', hibernatedServiceIds: [], dockAlwaysShown: false, streamroom: { current: roomOrigin },
+  }));
+  const app = await launch(profile);
+  const inPage = <T>(id: 'inbox' | 'streamroom', code: string, gesture = false) =>
+    app.evaluate(
+      ({ webContents, session }, { id, code, gesture }) => {
+        const ses = session.fromPartition(`persist:service-${id}`);
+        const contents = webContents.getAllWebContents().find((c) => !c.isDestroyed() && c.session === ses && !c.getURL().startsWith('devtools:'));
+        return contents ? contents.executeJavaScript(code, gesture) : 'no page';
+      },
+      { id, code, gesture },
+    ) as Promise<T>;
+  /** A pointer event through Electron's input pipeline, into Streamroom's page or the dock page. */
+  const move = (where: 'dock' | 'streamroom', type: 'mouseMove' | 'mouseLeave', x: number, y: number) =>
+    app.evaluate(
+      ({ webContents, session }, { where, type, x, y }) => {
+        const contents =
+          where === 'dock'
+            ? webContents.getAllWebContents().find((c) => c.getURL().endsWith('/renderer/index.html'))
+            : webContents.getAllWebContents().find((c) => !c.isDestroyed() && c.session === session.fromPartition('persist:service-streamroom') && !c.getURL().startsWith('devtools:'));
+        contents!.sendInputEvent({ type: type as 'mouseMove', x: Math.round(x), y: Math.round(y) });
+      },
+      { where, type, x, y },
+    );
+  const dockView = () => dockViewBounds(app);
+  /** The lamps the dock page has lit (not sinking), in window pixels. */
+  const lamps = async (page: Page): Promise<ShownLamp[]> => {
+    const x = (await dockView())?.x ?? 0;
+    const inView = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>('.lamp:not([data-out])')].map((node) => {
+        const box = node.getBoundingClientRect();
+        return { id: node.dataset.id!, kind: node.dataset.kind!, left: box.left, width: box.width };
+      }),
+    );
+    return inView.map((lamp) => ({ ...lamp, left: lamp.left + x }));
+  };
+  /** Pixels of the dock view, as #rrggbb, at view coordinates. */
+  const pixels = (points: { x: number; y: number }[]) =>
+    app.evaluate(async ({ webContents }, points) => {
+      const contents = webContents.getAllWebContents().find((c) => c.getURL().endsWith('/renderer/index.html'))!;
+      await contents.executeJavaScript('new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))');
+      const image = await contents.capturePage();
+      const { width } = image.getSize();
+      const bitmap = image.toBitmap();
+      return points.map(({ x, y }) => {
+        const at = (y * width + x) * 4;
+        return `#${[bitmap[at + 2]!, bitmap[at + 1]!, bitmap[at]!].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+      });
+    }, points);
+  const onShow = (page: Page) => page.evaluate(() => document.body.hasAttribute('data-lamps'));
+  /** Waits for the dock to slide away and the lamps to rise into their strip. */
+  const lampsUp = async (page: Page, count: number) => {
+    const lit = await poll(async () => ((await onShow(page)) && (await dockView())?.height === LAMP_HEIGHT ? lamps(page) : []), (all) => all.length === count, 5000);
+    await sleep(400); // the rise, and a sinking lamp's 160 ms
+    return lit;
+  };
+  try {
+    const page = await poll(async () => app.windows().find((w) => w.url().endsWith('/renderer/index.html')), Boolean, 20_000);
+    if (!page) throw new Error('dock page never opened (lamps)');
+    page.setDefaultTimeout(20_000);
+    await page.waitForSelector('.tab[data-id="streamroom"]');
+    await stubMenusAndDialogs(app);
+    for (const id of ['inbox', 'streamroom'] as const) check((await poll(() => status(page, id), (v) => v === 'ready', 30_000)) === 'ready', `${id} loads (lamps section)`);
+    const [w, h] = await contentSize(app);
+
+    await poll(() => onShow(page), Boolean, 5000);
+    check((await dockView()) === null && (await lamps(page)).length === 0, 'with the dock hidden and nothing unread, no lamp is lit and the dock has no view');
+
+    // Texts counts an unread text; Streamroom has unread without a number.
+    const pairing = await startPairing(syncPort, 'Pixel 9');
+    await poll(() => inPage<string>('inbox', 'document.body.innerText'), (t) => t.includes(`${pairing.code.slice(0, 3)} ${pairing.code.slice(3)}`), 10_000);
+    await inPage('inbox', `document.querySelector('.primary').click(); 1`, true);
+    pairing.confirm();
+    const { deviceId } = await pairing.paired();
+    smsPhone = await connectPaired(syncPort, deviceId);
+    // On Streamroom's tab, so the text stays unread.
+    await page.evaluate(() => window.kainos.activate('streamroom'));
+    await poll(() => activeTab(page), (id) => id === 'streamroom', 5000);
+    smsPhone.send({ t: 'conversation', conversation: conversation('sms|0|s:mum', 'Mum', [{ id: 'm1', text: 'Dinner at 8?', timeMs: Date.now() }]) });
+    await poll(() => tabState(page, 'inbox'), (t) => t.startsWith('count:'), 5000);
+    await inPage('streamroom', `document.title = '• Lamps room'; 1`);
+    await poll(() => tabState(page, 'streamroom'), (t) => t === 'dot:', 5000);
+
+    const lit = await lampsUp(page, 2);
+    const strip = await dockView();
+    check(
+      lit.map((lamp) => `${lamp.id}:${lamp.kind}:${lamp.width}`).join(' ') === 'inbox:bar:20 streamroom:nub:8',
+      'with the dock hidden and two services unread, two lamps light: a bar for Texts\' count, a nub for Streamroom\'s unread',
+      JSON.stringify(lit),
+    );
+    const span = lit.length === 2 ? { x: lit[0]!.left - 1, right: lit[1]!.left + lit[1]!.width + 1 } : { x: 0, right: 0 };
+    check(
+      strip !== null && strip.height === LAMP_HEIGHT && strip.y === h - LAMP_HEIGHT && strip.x === span.x && strip.x + strip.width === span.right,
+      '... in a dock view only as big as the lamps: 5px tall on the bottom edge, from the first lamp to the last',
+      JSON.stringify(strip),
+    );
+    check(lit.every((lamp) => Number.isInteger(lamp.left)), '... each lamp on a whole pixel', JSON.stringify(lit.map((lamp) => lamp.left)));
+
+    // Up comes the dock: each lamp was under its tile, and the lamps sink out of sight.
+    await move('streamroom', 'mouseMove', w / 3, h - 1);
+    const shown = await poll(async () => ((await raisedDock(page)) ? dockView() : null), (b) => b !== null && b.height > LAMP_HEIGHT, 3000);
+    await sleep(300);
+    const tiles = await page.evaluate(() =>
+      Object.fromEntries([...document.querySelectorAll<HTMLElement>('.tab')].map((tab) => {
+        const box = tab.querySelector('.tile')!.getBoundingClientRect();
+        return [tab.dataset.id!, box.left + box.width / 2];
+      })),
+    );
+    const offsets = lit.map((lamp) => Math.abs(lamp.left + lamp.width / 2 - ((shown?.x ?? 0) + tiles[lamp.id]!)));
+    check(offsets.length === 2 && offsets.every((d) => d <= 1), 'each lamp was centred under its tile in the dock that comes up (within a pixel)', JSON.stringify({ offsets, lit, tiles, view: shown }));
+    const sunk = await page.evaluate(() => !document.body.hasAttribute('data-lamps') && document.querySelector('.lamps')!.getBoundingClientRect().top >= innerHeight);
+    check(sunk && shown !== null && shown.height > LAMP_HEIGHT, 'the lamps vanish as the dock comes up: they sink below the edge and the view is the dock again', JSON.stringify(shown));
+
+    // Down it goes; the lamps rise again.
+    await move('dock', 'mouseLeave', 0, 0);
+    await move('streamroom', 'mouseMove', w / 2, h / 2);
+    const back = await lampsUp(page, 2);
+    check(JSON.stringify(back) === JSON.stringify(lit), 'once the dock has slid away the same lamps are back', JSON.stringify(back));
+
+    // The pointer over the lamps is against the page's edge: the dock comes up.
+    const view = (await dockView())!;
+    await move('dock', 'mouseMove', lit[0]!.left - view.x + lit[0]!.width / 2, 2);
+    check((await poll(() => raisedDock(page), Boolean, 3000)) === true, 'the pointer on the lamps brings the dock up, as the bottom edge does');
+    await sleep(800);
+    check(await raisedDock(page) && (await dockBounds(app)) !== null, 'the dock stays up past the hide delay with the pointer still on the lamp');
+    await move('dock', 'mouseLeave', 0, 0);
+    await move('streamroom', 'mouseMove', w / 2, h / 2);
+    await lampsUp(page, 2);
+
+    // A click there takes nothing from the page, keyboard focus included.
+    const pageFocused = () =>
+      app.evaluate(({ webContents, session }) => webContents.getAllWebContents().find((c) => !c.isDestroyed() && c.session === session.fromPartition('persist:service-streamroom') && !c.getURL().startsWith('devtools:'))!.isFocused());
+    await app.evaluate(({ webContents }) => {
+      const dock = webContents.getAllWebContents().find((c) => c.getURL().endsWith('/renderer/index.html'))!;
+      dock.focus();
+      dock.sendInputEvent({ type: 'mouseDown', x: 2, y: 2, button: 'left', clickCount: 1 });
+      dock.sendInputEvent({ type: 'mouseUp', x: 2, y: 2, button: 'left', clickCount: 1 });
+      dock.sendInputEvent({ type: 'mouseLeave', x: 0, y: 0 });
+    });
+    const focusBack = await poll(pageFocused, Boolean, 3000);
+    const dockFocused = await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((c) => c.getURL().endsWith('/renderer/index.html'))!.isFocused());
+    check(focusBack && !dockFocused, 'a click on the lamps gives keyboard focus back to the page', JSON.stringify({ focusBack, dockFocused, strip: await dockView() }));
+
+    // In three themes: the colours from the spec, and a picture.
+    const core = { daylight: '#0e6b66', bakelite: '#5fafa8', aubergine: '#5fafa8' } as const;
+    const bezel = { daylight: '#ffffff', bakelite: '#0e0a08', aubergine: '#170e1f' } as const;
+    for (const name of ['Bakelite', 'Daylight', 'Aubergine'] as const) {
+      const id = themeId(name) as keyof typeof core;
+      await pickTheme(app, page, name);
+      await poll(() => page.evaluate(() => document.documentElement.dataset.theme ?? ''), (t) => t === id, 3000);
+      // The theme menu brought the dock up; it goes again by itself.
+      const shownLamps = await lampsUp(page, 2);
+      const at = (await dockView())!;
+      const texts = shownLamps.find((lamp) => lamp.id === 'inbox')!;
+      const [corePixel, bezelPixel] = await pixels([{ x: texts.left - at.x + 10, y: 3 }, { x: texts.left - at.x + 10, y: 0 }]);
+      check(corePixel === core[id] && bezelPixel === bezel[id], `${name}: the Texts lamp's core and bezel are the spec's colours`, `${corePixel} in ${bezelPixel}`);
+      await screenshot(app, `lamps-${id}`);
+      await screenshot(app, `lamps-${id}-close`, { x: Math.max(0, at.x - 40), y: h - 24, width: at.width + 80, height: 24, scale: 8 });
+    }
+    await pickTheme(app, page, 'Match system');
+    await lampsUp(page, 2);
+
+    // Run each interruption as soon as main accepts the real pointer entry, during the edge dwell.
+    const interruptLampHover = (action: 'escape' | 'clear' | 'resize' | 'chooser' | 'reload' | 'crash', x = 4) =>
+      app.evaluate(({ BaseWindow, ipcMain, webContents }, { channel, action, x, w, h }) => new Promise<void>((resolve, reject) => {
+        const dock = webContents.getAllWebContents().find((c) => c.getURL().endsWith('/renderer/index.html'))!;
+        const entered = (event: Electron.IpcMainEvent, over: boolean) => {
+          if (event.sender !== dock || !over) return;
+          clearTimeout(timer);
+          ipcMain.removeListener(channel, entered);
+          if (action === 'escape') dock.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+          if (action === 'clear') {
+            const streamroom = webContents.getAllWebContents().find((c) => c.getTitle() === '• Lamps room')!;
+            void streamroom.executeJavaScript("document.title = 'Lamps room'").catch(reject);
+          }
+          if (action === 'resize') {
+            const win = BaseWindow.getAllWindows().find((window) => window.contentView.children.length > 0)!;
+            win.setContentSize(w, h - 80);
+          }
+          if (action === 'chooser') {
+            const recorded = (globalThis as { __menus?: { menu: Electron.Menu }[] }).__menus;
+            recorded?.at(-1)?.menu.items.find((item) => item.label === 'Choose apps…')?.click();
+          }
+          if (action === 'reload') dock.reload();
+          if (action === 'crash') dock.forcefullyCrashRenderer();
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          ipcMain.removeListener(channel, entered);
+          reject(new Error(`Lamp did not report pointer entry before ${action}`));
+        }, 3000);
+        ipcMain.on(channel, entered);
+        dock.sendInputEvent({ type: 'mouseMove', x, y: 2 });
+      }), { channel: Channel.dockPointer, action, x, w, h });
+
+    // Streamroom's unread read: its lamp sinks and the strip closes up to Texts' alone.
+    await inPage('streamroom', `document.title = 'Lamps room'; 1`);
+    const one = await poll(async () => [await lamps(page), await dockView()] as const, ([all, b]) => all.length === 1 && b?.width === 22, 3000);
+    check(one[0].length === 1 && one[0][0]!.id === 'inbox' && one[1]?.width === 22, 'a service read clears its lamp, and the strip closes up to a single 22px bar', JSON.stringify(one));
+
+    // Clear the lamp under a stationary pointer during the reveal dwell.
+    await inPage('streamroom', `document.title = '• Lamps room'; 1`);
+    await lampsUp(page, 2);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const ignoreMouseout = await page.evaluateHandle(() => {
+      const controller = new AbortController();
+      window.addEventListener('mouseout', (event) => event.stopImmediatePropagation(), { capture: true, signal: controller.signal });
+      return controller;
+    });
+    try {
+      await interruptLampHover('clear', (await dockView())!.width - 5);
+      await sleep(800);
+      const shrunk = await dockView();
+      check(shrunk?.height === LAMP_HEIGHT && shrunk.width === 22 && await dockLowered(page), 'clearing the hovered lamp leaves only the other lamp strip without a mouseout', JSON.stringify(shrunk));
+      if (shrunk?.height !== LAMP_HEIGHT) {
+        await page.evaluate(() => window.kainos.dismiss());
+        await lampsUp(page, 1);
+      }
+      await interruptLampHover('resize');
+      await sleep(800);
+      const moved = await dockView();
+      check(moved?.height === LAMP_HEIGHT && moved.y === h - 80 - LAMP_HEIGHT && await dockLowered(page), 'resizing the window moves the hovered strip without keeping the dock up', JSON.stringify(moved));
+    } finally {
+      await ignoreMouseout.evaluate((controller) => controller.abort());
+      await ignoreMouseout.dispose();
+    }
+    await move('dock', 'mouseLeave', 0, 0);
+    await app.evaluate(({ BaseWindow }, [width, height]) => {
+      BaseWindow.getAllWindows().find((window) => window.contentView.children.length > 0)!.setContentSize(width!, height!);
+    }, [w, h]);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+    // Leave just Streamroom unread, so clearing it removes the view.
+    smsPhone.close();
+    smsPhone = undefined;
+    await poll(() => dockView(), (b) => b === null, 3000);
+    await inPage('streamroom', `document.title = '• Lamps room'; 1`);
+    await lampsUp(page, 1);
+
+    // Let main raise the dock, then keep the old lamp frame in the renderer until the last
+    // lamp has sunk. This forces the ordering even when the two processes' timers drift.
+    await app.evaluate(({ ipcMain, webContents }, { frameChannel, lampsChannel }) => new Promise<void>((resolve, reject) => {
+      const dock = webContents.getAllWebContents().find((c) => c.getURL().endsWith('/renderer/index.html'))!;
+      const streamroom = webContents.getAllWebContents().find((c) => c.getTitle() === '• Lamps room')!;
+      const send = dock.send;
+      let pendingFrame: unknown[] | undefined;
+      const finish = (error?: Error) => {
+        clearTimeout(timer);
+        ipcMain.removeListener(lampsChannel, cleared);
+        dock.send = send;
+        if (pendingFrame) dock.send(frameChannel, ...pendingFrame);
+        if (error) reject(error);
+        else resolve();
+      };
+      const cleared = (event: Electron.IpcMainEvent, span: unknown) => {
+        if (event.sender === dock && span === null && pendingFrame) finish();
+      };
+      const timer = setTimeout(() => finish(new Error('The last lamp did not clear during the dock reveal')), 3000);
+      ipcMain.on(lampsChannel, cleared);
+      dock.send = (channel: string, ...args: unknown[]) => {
+        if (channel !== frameChannel || !args[0] || typeof args[0] !== 'object' || !('raised' in args[0]) || args[0].raised !== true) {
+          send.call(dock, channel, ...args);
+          return;
+        }
+        if (pendingFrame) return;
+        pendingFrame = args;
+        void streamroom.executeJavaScript("document.title = 'Lamps room'").catch(finish);
+      };
+      dock.sendInputEvent({ type: 'mouseMove', x: 4, y: 2 });
+    }), { frameChannel: Channel.dockFrame, lampsChannel: Channel.dockLamps });
+    await page.waitForFunction(() => document.body.hasAttribute('data-raised'), undefined, { timeout: 3000 });
+    await move('dock', 'mouseLeave', 0, 0);
+    const afterReveal = await poll(dockView, (b) => b === null, 3000);
+    check(afterReveal === null && await dockLowered(page), 'the dock lowers after the last lamp sinks during reveal and the pointer leaves', JSON.stringify(afterReveal));
+    if (afterReveal !== null) await page.evaluate(() => window.kainos.dismiss());
+    await move('streamroom', 'mouseMove', w / 2, h / 2);
+    await inPage('streamroom', `document.title = '• Lamps room'; 1`);
+    await lampsUp(page, 1);
+
+    await interruptLampHover('escape');
+    await sleep(800);
+    check((await dockView())?.height === LAMP_HEIGHT && await dockLowered(page), 'Escape during lamp hover cancels the pending reveal');
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.evaluate(() => {
+      const observer = new MutationObserver((records) => {
+        if (records.some((record) => record.attributeName === 'data-out' && (record.target as Element).matches('.lamp'))) {
+          document.body.dataset.smokeLampSank = '';
+        }
+      });
+      observer.observe(document.querySelector('.lamps')!, { subtree: true, attributes: true, attributeFilter: ['data-out'] });
+    });
+    await interruptLampHover('clear');
+    await sleep(800);
+    check((await dockView()) === null && await dockLowered(page), 'clearing the last unread during lamp hover removes the strip and cancels the reveal');
+    check(await page.evaluate(() => !document.body.hasAttribute('data-smoke-lamp-sank')), 'reduced motion removes the last lamp without a sink animation');
+    await page.emulateMedia({ reducedMotion: 'no-preference', forcedColors: 'active' });
+    await inPage('streamroom', `document.title = '• Lamps room'; 1`);
+    check(await page.locator('.lamp[data-new]').evaluate((lamp) => getComputedStyle(lamp).animationName === 'none'), 'forced colours disable the new lamp animation');
+    await page.emulateMedia({ reducedMotion: null, forcedColors: null });
+    await lampsUp(page, 1);
+
+    await interruptLampHover('chooser');
+    const chooser = await poll(async () => app.windows().find((candidate) => candidate.url().endsWith('/renderer/apps.html')), Boolean, 5000);
+    if (!chooser) throw new Error('Choose your apps did not open during lamp hover');
+    await sleep(800);
+    check((await dockView()) === null, 'Choose your apps removes the strip and keeps the dock down during lamp hover');
+    await chooser.locator('#cancel').click();
+    const afterChooser = await lampsUp(page, 1);
+    check(afterChooser.length === 1 && await dockLowered(page), 'closing Choose your apps leaves no lamp hover holding the dock up', JSON.stringify({
+      chooserClosed: chooser.isClosed(), lamps: afterChooser, bounds: await dockView(), frame: await page.evaluate(() => ({ ...document.body.dataset })),
+    }));
+
+    const dockNavigated = () => page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame());
+    await Promise.all([dockNavigated(), interruptLampHover('reload')]);
+    await page.waitForLoadState('domcontentloaded');
+    check((await lampsUp(page, 1)).length === 1 && await dockLowered(page), 'reloading the dock during lamp hover restores the strip without revealing the dock');
+
+    // Always show the dock: no lamps.
+    await page.evaluate(() => (window as unknown as { kainos: { openBarMenu(): void } }).kainos.openBarMenu());
+    await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Always show the dock', 5000);
+    await clickMenuItem(app, 'Always show the dock');
+    const pinned = await poll(() => dockView(), (b) => b?.height === DOCK, 3000);
+    await sleep(300);
+    const none = await page.evaluate(() => getComputedStyle(document.querySelector('.lamps')!).display === 'none' && !document.body.hasAttribute('data-lamps'));
+    check(pinned?.height === DOCK && none, 'with the dock always shown, no lamps are drawn', JSON.stringify(pinned));
+    await screenshot(app, 'lamps-pinned-none');
+
+    await page.evaluate(() => window.kainos.openBarMenu());
+    await clickMenuItem(app, 'Always show the dock');
+    await lampsUp(page, 1);
+    await Promise.all([page.waitForEvent('crash'), interruptLampHover('crash')]);
+    const crashedBounds = await poll(() => dockView(), (b) => b === null, 3000);
+    check(crashedBounds === null, 'a crashed dock renderer drops the lamp strip and its pointer hold');
+    await Promise.all([
+      dockNavigated(),
+      app.evaluate(({ webContents }) => {
+        webContents.getAllWebContents().find((c) => c.getURL().endsWith('/renderer/index.html'))!.reload();
+      }),
+    ]);
+    const recovered = await poll(() => dockView(), (b) => b?.height === LAMP_HEIGHT, 5000);
+    await sleep(800);
+    check(recovered?.height === LAMP_HEIGHT && (await dockView())?.height === LAMP_HEIGHT, 'the dock restores the strip after a renderer crash without reopening');
+
+  } finally {
+    smsPhone?.close();
+    smsPhone = undefined;
+    await shutdown(app);
+  }
 }
 
 /** The background section, on a profile and a Streamroom stand-in of its own. */
@@ -703,7 +1531,8 @@ async function background(profile: string): Promise<void> {
     check((await status(page, 'whatsapp')) === 'ready' && (await status(page, 'discord')) === 'ready', '... while WhatsApp and Discord, set to sleep, stay running');
 
     // The In the background submenu: Keep running wakes Discord and keeps it drawn out of sight.
-    await tab(page, 'discord').click({ button: 'right' });
+    await revealActiveDock(app, page);
+    await rightClickTab(app, page, 'discord');
     await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Reload Discord', 5000);
     const choices = await submenuLabels(app, 'In the background');
     check(JSON.stringify(choices) === '["Keep running","*Sleep, still notifying","Hibernate after 8 seconds"]', "a website's menu has In the background, with its mode ticked", JSON.stringify(choices));
@@ -713,11 +1542,11 @@ async function background(profile: string): Promise<void> {
     check((await seen('discord')) === 'drawn' && saved().awayModes?.discord === 'run', '... for good, and the pick is saved', JSON.stringify(saved().awayModes));
 
     // Streamroom set to hibernate holds a microphone open (a call): it waits until the call ends.
-    await tab(page, 'streamroom').click();
+    await activateTab(page, 'streamroom');
     check((await poll(() => status(page, 'streamroom'), (v) => v === 'ready', 60_000)) === 'ready', 'opening Streamroom wakes it');
     const mic = await inPage<string>('streamroom', `navigator.mediaDevices.getUserMedia({ audio: true }).then((s) => { window.__call = s; return s.getAudioTracks()[0].readyState; }, (e) => e.name)`, true);
     check(mic === 'live', '... where a page can open the microphone', mic);
-    await tab(page, 'whatsapp').click();
+    await activateTab(page, 'whatsapp');
     await sleep(HIBERNATE_AFTER + 4000);
     check((await status(page, 'streamroom')) === 'ready' && (await seen('streamroom')) === 'drawn', 'Streamroom in a call stays awake past its time in the background, and is not even put to sleep', `${await status(page, 'streamroom')}, ${await seen('streamroom')}`);
     await inPage('streamroom', `window.__call.getTracks().forEach((t) => t.stop()); 0`);
@@ -725,7 +1554,7 @@ async function background(profile: string): Promise<void> {
     check(ended === 'hibernated', '... and hibernates once the call has ended', String(ended));
 
     // Opening a tab: the one it replaces stays drawn a while, in case it is opened again.
-    await tab(page, 'messenger').click();
+    await activateTab(page, 'messenger');
     check((await seen('whatsapp')) === 'drawn' && (await seen('messenger')) === 'may sleep', 'opening Messenger keeps WhatsApp, just left, drawn for a while', `${await seen('whatsapp')}, Messenger ${await seen('messenger')}`);
     const left = await poll(() => seen('whatsapp'), (v) => v === 'may sleep', SLEEP_AFTER + 5000);
     check(left === 'may sleep', '... then lets it sleep', left);
@@ -959,7 +1788,7 @@ async function run(profile: string): Promise<void> {
     await pressShortcut(app, page, 'inbox', digit('discord'));
     check(await lowerDock(app, 'discord'), 'switching back clears Texts pointer state too');
     await revealDock(app, page, 'discord');
-    await tab(page, 'whatsapp').click();
+    await clickTab(app, page, 'whatsapp');
     check((await activeIndex(page)) === nth('whatsapp'), 'clicking the WhatsApp tab switches to it');
     const whatsappText = await poll(
       () => inService<string>(app, 'whatsapp', `document.querySelector('canvas') ? 'QR ' + document.body.innerText : document.body.innerText`),
@@ -1073,7 +1902,8 @@ async function run(profile: string): Promise<void> {
     const fileResult = await smsPhone.next('fileResult');
     const saved = join(profile, 'Downloads', 'Boarding pass.pdf');
     check(fileResult.ok && readFileSync(saved).equals(pass), 'a file shared from the phone lands in Downloads, byte for byte', JSON.stringify(fileResult));
-    await page.locator('#phone').click();
+    await lowerDock(app, 'inbox');
+    await clickInLoweredDock(app, page, page.locator('#phone'));
     await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Open Texts', 5000);
     const linkedItems = await menuItems(app);
     check(JSON.stringify(linkedItems) === '["Open Texts","Ring phone","Send files to phone…","Browse phone files…","Connect another phone…","Forget Pixel 9…"]', 'with the phone connected, its menu offers Ring phone, Send files to phone… and Browse phone files…', JSON.stringify(linkedItems));
@@ -1082,7 +1912,7 @@ async function run(profile: string): Promise<void> {
     smsPhone.answerRings = false;
     const ringNotesBefore = bus?.notifications.length ?? 0;
     const menusBefore = (await menus(app)).length;
-    await page.locator('#phone').click();
+    await clickInLoweredDock(app, page, page.locator('#phone'));
     await poll(() => menus(app), (all) => all.length > menusBefore, 5000);
     await clickMenuItem(app, 'Ring phone');
     const refusedRing = await smsPhone.next('ring', 5000);
@@ -1109,7 +1939,7 @@ async function run(profile: string): Promise<void> {
     ];
     smsPhone.share(fakeFolders());
     const filesMenusBefore = (await menus(app)).length;
-    await page.locator('#phone').click();
+    await clickInLoweredDock(app, page, page.locator('#phone'));
     await poll(() => menus(app), (all) => all.length > filesMenusBefore, 5000);
     await clickMenuItem(app, 'Browse phone files…');
     const filesWindow = await poll(async () => app.windows().find((w) => w.url().endsWith('/renderer/phone-files.html')), Boolean, 10_000);
@@ -1185,7 +2015,7 @@ async function run(profile: string): Promise<void> {
       await pickTheme(app, page, 'Match system');
       await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('/renderer/phone-files.html'))?.minimize());
       const reopenMenuCount = (await menus(app)).length;
-      await page.locator('#phone').click();
+      await clickInLoweredDock(app, page, page.locator('#phone'));
       await poll(() => menus(app), (all) => all.length > reopenMenuCount, 5000);
       await clickMenuItem(app, 'Browse phone files…');
       const restored = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
@@ -1263,9 +2093,115 @@ async function run(profile: string): Promise<void> {
       (BaseWindow.getAllWindows().find((w) => w.contentView.children.length > 0)!.contentView.children.filter((v) => !(v as Electron.WebContentsView).webContents.getURL().endsWith('/call-strip.html')) as Electron.WebContentsView[]).slice(0, 5).map((view) => view.webContents.session.protocol.isProtocolHandled('kainos-image')),
     );
     check(websiteTries === 'refused refused' && JSON.stringify(handledIn) === JSON.stringify([true, false, false, false, false]), 'a website cannot read the inbox pictures (only the inbox session serves kainos-image:)', `${websiteTries}; handled ${JSON.stringify(handledIn)}`);
+    // Search previews the newest matching message with <mark> and jumps to that bubble on open.
+    const longHistory = conversation(
+      'sms|0|s:garage',
+      'Garage Delaunay',
+      [
+        ...Array.from({ length: 5 }, (_, i) => ({ id: `g-pre-${i}`, text: `Earlier check-in note ${i + 1}.`, timeMs: hourAgo - (40 - i) * 60_000 })),
+        { id: 'g-old-tyres', text: 'We fitted the winter tyres and balanced all four wheels.', timeMs: hourAgo - 35 * 60_000 },
+        ...Array.from({ length: 30 }, (_, i) => ({
+          id: `g-post-${i}`,
+          text: `Follow-up workshop update ${i + 1}.`,
+          timeMs: hourAgo - (34 - i) * 60_000,
+          outgoing: i % 3 === 0,
+        })),
+        { id: 'g-latest', text: 'Thanks, see you soon!', timeMs: Date.now() - 10_000, outgoing: true },
+      ],
+      0,
+    );
+    smsPhone.send({ t: 'conversation', conversation: longHistory });
+    await poll(() => inService<boolean>(app, 'inbox', `!!document.querySelector('.bubble[data-message-id="g-latest"]')`), Boolean, 5000);
+    await inService(app, 'inbox', `document.querySelector('.row[data-key="sms|0|s:mum"]').click(); 1`, true);
+    await poll(() => inService<string>(app, 'inbox', `document.querySelector('.thread-head h1')?.textContent ?? ''`), (t) => t === 'Mum', 3000);
+
     await inService(app, 'inbox', `(() => { const f = document.querySelector('.search input'); f.value = 'tyres'; f.dispatchEvent(new Event('input')); return 1; })()`, true);
     const found = await poll(() => inService<string[]>(app, 'inbox', `[...document.querySelectorAll('.row .row-title')].map((t) => t.textContent)`), (t) => t.length === 1, 3000);
-    check(found.length === 1 && found[0] === 'Garage Delaunay', 'search finds a conversation by its text', JSON.stringify(found));
+    const searchRow = await inService<{ text: string; marks: string[] }>(
+      app,
+      'inbox',
+      `(() => {
+        const preview = document.querySelector('.row[data-key="sms|0|s:garage"] .row-text');
+        return { text: preview?.textContent ?? '', marks: [...(preview?.querySelectorAll('mark.match') ?? [])].map((m) => m.textContent ?? '') };
+      })()`,
+    );
+    check(
+      found.length === 1 && found[0] === 'Garage Delaunay' && searchRow.text.includes('winter tyres') && !searchRow.text.includes('Thanks') && JSON.stringify(searchRow.marks) === '["tyres"]',
+      'search finds a conversation by an older message, previews it instead of the latest, and highlights the match with <mark>',
+      `${JSON.stringify(found)} | ${JSON.stringify(searchRow)}`,
+    );
+    await measureContrast('Texts search result preview', () => inService<Measured[]>(app, 'inbox', CONTRAST_WALK));
+    await screenshot(app, '04g2-sms-search-result');
+
+    await inService(app, 'inbox', `document.querySelector('.row[data-key="sms|0|s:garage"]').click(); 1`, true);
+    const jumped = await poll(
+      () =>
+        inService<{ open: boolean; inView: boolean; aboveBottom: boolean; highlighted: boolean; scrollTop: number; maxScroll: number }>(
+          app,
+          'inbox',
+          `(() => {
+            const list = document.querySelector('.bubbles');
+            const bubble = document.querySelector('.bubble[data-message-id="g-old-tyres"]');
+            if (!list || !bubble) return { open: false, inView: false, aboveBottom: false, highlighted: false, scrollTop: 0, maxScroll: 0 };
+            const lr = list.getBoundingClientRect();
+            const br = bubble.getBoundingClientRect();
+            const maxScroll = Math.max(0, list.scrollHeight - list.clientHeight);
+            return {
+              open: document.querySelector('.thread-head h1')?.textContent === 'Garage Delaunay',
+              inView: br.top >= lr.top - 1 && br.bottom <= lr.bottom + 1,
+              aboveBottom: maxScroll - list.scrollTop > 100,
+              highlighted: bubble.hasAttribute('data-found'),
+              scrollTop: Math.round(list.scrollTop),
+              maxScroll: Math.round(maxScroll),
+            };
+          })()`,
+        ),
+      (state) => state.open && state.inView && state.highlighted,
+      3000,
+    );
+    check(
+      jumped.open && jumped.inView && jumped.aboveBottom && jumped.highlighted,
+      'opening a search result scrolls to the matching older bubble and briefly highlights it',
+      JSON.stringify(jumped),
+    );
+    await screenshot(app, '04g3-sms-search-jump');
+    const faded = await poll(() => inService<boolean>(app, 'inbox', `!document.querySelector('.bubble[data-found]')`), Boolean, 4000);
+    check(faded, 'the search-jump bubble highlight clears after a moment');
+
+    // A name match marks the title and keeps the latest-message preview. Normal opens still land at the bottom.
+    await inService(app, 'inbox', `(() => { const f = document.querySelector('.search input'); f.value = 'Garage'; f.dispatchEvent(new Event('input')); return 1; })()`, true);
+    const nameMatch = await inService<{ text: string; marks: number; titleMatch: string }>(
+      app,
+      'inbox',
+      `(() => {
+        const preview = document.querySelector('.row[data-key="sms|0|s:garage"] .row-text');
+        const titleMark = document.querySelector('.row[data-key="sms|0|s:garage"] .row-title mark.match');
+        return { text: preview?.textContent ?? '', marks: preview?.querySelectorAll('mark').length ?? 0, titleMatch: titleMark?.textContent ?? '' };
+      })()`,
+    );
+    check(nameMatch.text === 'You: Thanks, see you soon!' && nameMatch.marks === 0 && nameMatch.titleMatch === 'Garage', "a name match highlights the title and keeps the latest preview", JSON.stringify(nameMatch));
+    await inService(app, 'inbox', `(() => { const f = document.querySelector('.search input'); f.value = ''; f.dispatchEvent(new Event('input')); return 1; })()`, true);
+    await inService(app, 'inbox', `document.querySelector('.row[data-key="sms|0|s:mum"]').click(); 1`, true);
+    await poll(() => inService<string>(app, 'inbox', `document.querySelector('.thread-head h1')?.textContent ?? ''`), (t) => t === 'Mum', 3000);
+    await inService(app, 'inbox', `document.querySelector('.row[data-key="sms|0|s:garage"]').click(); 1`, true);
+    const normalOpen = await poll(
+      () =>
+        inService<{ open: boolean; atBottom: boolean; highlighted: boolean }>(
+          app,
+          'inbox',
+          `(() => {
+            const list = document.querySelector('.bubbles');
+            return {
+              open: document.querySelector('.thread-head h1')?.textContent === 'Garage Delaunay',
+              atBottom: !!list && list.scrollHeight - list.scrollTop - list.clientHeight < 4,
+              highlighted: !!document.querySelector('.bubble[data-found]'),
+            };
+          })()`,
+        ),
+      (state) => state.open && state.atBottom,
+      3000,
+    );
+    check(normalOpen.open && normalOpen.atBottom && !normalOpen.highlighted, 'opening a conversation with no search still lands at the bottom', JSON.stringify(normalOpen));
 
     // Leave the Texts page: a text arriving in its open conversation stays unread until it is seen again.
     await pressShortcut(app, page, 'dock', digit('discord'));
@@ -1404,7 +2340,7 @@ async function run(profile: string): Promise<void> {
     const textAction = awayNote?.actions.indexOf('Decline and text…') ?? -1;
     check(textAction > 0 && awayNote?.actions.includes('Answer') === true && awayNote.actions.includes('Decline'), 'the notification adds its third action when the number arrives for the same caller', JSON.stringify(awayNote?.actions));
     if (awayNote && textAction > 0) {
-      await tab(page, 'whatsapp').click();
+      await activateTab(page, 'whatsapp');
       bus!.serverCommand(`action ${awayNote.id} ${awayNote.actions[textAction - 1]}`);
       const decline = await smsPhone.next('hangUp');
       check(decline.call === away.id && decline.phase === 'ringing', 'the notification’s third action declines the ringing call', JSON.stringify(decline));
@@ -1478,7 +2414,7 @@ async function run(profile: string): Promise<void> {
         { code, gesture },
       ) as Promise<T>;
     check(!(await stripView()).visible, 'on Texts the phone’s call is in the call bar, with no strip over it');
-    await tab(page, 'whatsapp').click();
+    await activateTab(page, 'whatsapp');
     const otherReady = await poll(() => status(page, 'whatsapp'), (s) => s === 'ready', 30_000);
     if (otherReady !== 'ready') skip('the phone-call strip over another tab', `WhatsApp is ${otherReady}, and the strip shows over a page that loaded`);
     else {
@@ -1523,7 +2459,7 @@ async function run(profile: string): Promise<void> {
       check((await poll(() => activeTab(page), (id) => id === 'inbox', 3000)) === 'inbox', 'clicking who is on the call opens Texts');
       check((await poll(async () => (await stripView()).visible, (v) => !v, 3000)) === false, '... where the strip makes way for the call bar');
       check(await poll(() => inStrip<boolean>(`['who', 'clock', 'note'].every((id) => document.getElementById(id).textContent === '')`), Boolean, 3000), '... and the hidden strip clears the caller, clock and note');
-      await tab(page, 'messenger').click();
+      await activateTab(page, 'messenger');
       const messengerReady = await poll(() => status(page, 'messenger'), (value) => value === 'ready', 5000);
       if (messengerReady !== 'ready') skip('a phone call and web call share the strip', `Messenger is ${messengerReady}`);
       else {
@@ -1535,9 +2471,9 @@ async function run(profile: string): Promise<void> {
         await inService(app, 'messenger', `window.smokeWebCall?.close(); 1`, true);
         check((await poll(webAction, (label) => label === '', 5000)) === '' && /Mum/.test(await stripText()), 'closing the web call leaves the phone controls in place');
       }
-      await tab(page, 'inbox').click();
+      await activateTab(page, 'inbox');
     }
-    if ((await activeTab(page)) !== 'inbox') await tab(page, 'inbox').click();
+    if ((await activeTab(page)) !== 'inbox') await activateTab(page, 'inbox');
     await inService(app, 'inbox', `document.querySelector('.call-end').click(); 1`, true);
     const hangUp = await smsPhone.next('hangUp');
     smsPhone.send({ t: 'replyResult', id: hangUp.id, ok: true, error: null });
@@ -1564,7 +2500,7 @@ async function run(profile: string): Promise<void> {
     await screenshot(app, '04p-declined-and-texting');
 
     // A refused decline (another call on, say) opens nothing, and the window says why.
-    await tab(page, 'whatsapp').click();
+    await activateTab(page, 'whatsapp');
     await poll(() => activeTab(page), (id) => id === 'whatsapp', 3000);
     const refusedCall = liveCall('call-3', 'ringing', { number: '+33 6 44 55 66 77' });
     smsPhone.send({ t: 'call', call: refusedCall });
@@ -1578,7 +2514,7 @@ async function run(profile: string): Promise<void> {
     check(/Your phone didn’t do that: another call is on\./.test(refusal) && (await activeTab(page)) === 'whatsapp' && (await newTo()).to !== refusedCall.number, 'a refused Decline and text opens nothing, and the incoming-call window says why', `${refusal.replace(/\s+/g, ' ')} tab ${await activeTab(page)}`);
     smsPhone.send({ t: 'call', call: null });
     await poll(async () => ringWindow() === undefined, Boolean, 3000);
-    await tab(page, 'inbox').click();
+    await activateTab(page, 'inbox');
 
     await inService(app, 'inbox', `document.querySelector('.seg [data-tab="calls"]').click(); 1`, true);
     const callList = await poll(() => inService<string>(app, 'inbox', `document.querySelector('.call-rows').innerText`), (t) => /Missed call/.test(t), 5000);
@@ -1844,7 +2780,7 @@ async function run(profile: string): Promise<void> {
     await inService(app, 'whatsapp', `new Notification('Own'); 1`);
     const ownShown = await own;
     check(ownShown.serviceId === 'whatsapp' && !ownShown.muted && ownShown.shown, "with the phone connected, a website's own notification is shown", JSON.stringify(ownShown));
-    await tab(page, 'whatsapp').click();
+    await activateTab(page, 'whatsapp');
     const canTestCallDrop = (await status(page, 'whatsapp')) === 'ready';
     if (canTestCallDrop) {
       smsPhone.send({ t: 'call', call: { ...ringing, id: 'call-disconnect', phase: 'active', sinceMs: Date.now() } });
@@ -1972,11 +2908,13 @@ async function run(profile: string): Promise<void> {
     const persisted = await inService<boolean>(app, 'whatsapp', `navigator.storage.persist()`);
     check(persisted, "a service page's storage is marked persistent");
     const [width] = await contentSize(app);
+    await sendKey(app, 'whatsapp', 'F6');
+    check((await poll(() => dockFocus(page), (index) => index === nth('whatsapp'), 3000)) === nth('whatsapp'), 'the dock has keyboard focus before the page requests fullscreen');
     const entered = await inService<string>(app, 'whatsapp', `document.documentElement.requestFullscreen().then(() => 'ok', (e) => e.name)`, true);
     const covered = async () => {
       const [w, h] = await contentSize(app);
       const b = await viewBounds(app, 'whatsapp');
-      return b.y === 0 && b.width === w && b.height === h && (await dockBounds(app)) === null;
+      return b.y === 0 && b.width === w && b.height === h && (await dockViewBounds(app)) === null;
     };
     const full = await poll(covered, Boolean, 5000);
     check(entered === 'ok' && full, 'a page in fullscreen covers the whole window, dock included', `${entered} ${JSON.stringify(await viewBounds(app, 'whatsapp'))}`);
@@ -1987,7 +2925,7 @@ async function run(profile: string): Promise<void> {
       const [, h] = await contentSize(app);
       return (await viewBounds(app, 'whatsapp')).height === h && (await dockBounds(app)) === null;
     };
-    check(await poll(back, Boolean, 5000), 'after fullscreen the page fills the window and the dock stays hidden', JSON.stringify(await viewBounds(app, 'whatsapp')));
+    check(await poll(back, Boolean, 5000), 'after fullscreen the page fills the window and the dock stays hidden', JSON.stringify({ page: await viewBounds(app, 'whatsapp'), dock: await dockViewBounds(app) }));
     await poll(async () => (await contentSize(app))[0], (w) => w === width, 5000);
 
     // Failed load, light and dark, then retry.
@@ -2003,7 +2941,9 @@ async function run(profile: string): Promise<void> {
       const cover = await dockBounds(app);
       check(cover?.y === 0 && cover.height === h && cover.width === w, 'a failed service: the dock page covers the whole window to say why', JSON.stringify(cover));
       const facts = await page.locator('.facts').innerText();
+      const retryNote = await page.locator('.notice .retry-note').innerText();
       check(/kainos-smoke\.invalid/.test(facts) && /ERR_NAME_NOT_RESOLVED/.test(facts), 'the failed screen names the address and the error', facts.replace(/\s+/g, ' '));
+      check(/^Trying again in \d+ s\.$/.test(retryNote), 'the failed screen shows the automatic retry countdown', retryNote);
     }
     await screenshot(app, '06-failed-light');
     for (const name of THEME_NAMES) {
@@ -2050,7 +2990,7 @@ async function run(profile: string): Promise<void> {
     check((await dockFocus(page)) === nth('discord'), '... and the left arrow back');
 
     // The service menu: by mouse at the pointer, by keyboard at the tab.
-    await tab(page, 'discord').click({ button: 'right' });
+    await rightClickTab(app, page, 'discord');
     const byMouse = (await poll(() => menus(app), (all) => all.length > 0, 5000)).at(-1);
     check(byMouse !== undefined && byMouse.x === undefined && byMouse.labels[0] === 'Reload Discord', 'a right-click opens the Discord menu at the pointer', JSON.stringify(byMouse));
     check(
@@ -2083,7 +3023,7 @@ async function run(profile: string): Promise<void> {
     check((await poll(() => dockBounds(app), (b) => b === null, 3000)) === null, 'Escape in the dock sends it away');
     check(await poll(() => serviceFocused(app, 'discord'), Boolean, 3000), '... and puts keyboard focus back in the page');
     await revealDock(app, page, 'discord');
-    await tab(page, 'discord').click({ button: 'right' });
+    await rightClickTab(app, page, 'discord');
     await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Reload Discord', 5000);
 
     // Reload is not blocked by a page's "leave site?" prompt.
@@ -2106,7 +3046,7 @@ async function run(profile: string): Promise<void> {
       true,
     );
     await revealDock(app, page, 'whatsapp');
-    await tab(page, 'whatsapp').click({ button: 'right' });
+    await rightClickTab(app, page, 'whatsapp');
     await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Reload WhatsApp', 5000);
     check(await clickMenuItem(app, 'Sign out'), 'the menu has Sign out');
     await poll(() => status(page, 'whatsapp'), (value) => value === 'loading', 10_000);
@@ -2128,7 +3068,7 @@ async function run(profile: string): Promise<void> {
       ses.clearStorageData = () => Promise.reject(new Error('smoke: disk is read-only'));
     });
     await revealDock(app, page, (SERVICE_IDS[await activeIndex(page)] ?? 'whatsapp') as ServiceId);
-    await tab(page, 'proton-mail').click({ button: 'right' });
+    await rightClickTab(app, page, 'proton-mail');
     await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Reload Proton Mail', 5000);
     await clickMenuItem(app, 'Sign out');
     const report = await poll(() => boxes(app), (all) => all.some((b) => b.type === 'error'), 10_000);
@@ -2195,12 +3135,12 @@ async function run(profile: string): Promise<void> {
 
     // The dock options: keep the dock shown in its own strip, saved with the window state.
     await revealDock(app, page, 'whatsapp');
-    await page.locator('#dock-options').click();
+    await clickInDock(app, page, page.locator('#dock-options'));
     await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Always show the dock', 5000);
     const dockOptions = await menuItems(app);
     check(
-      JSON.stringify(dockOptions) === '["Always show the dock","(Hidden services)","Choose apps…","Theme","Start at login","(Send files to phone…)","Send copied text to the phone","Folder for phone files (Downloads)…"]',
-      'the Kainos mark opens the dock options: Always show the dock, Hidden services, Choose apps…, Theme, Start at login, then Send files to phone… (greyed out, the phone is away), Send copied text to the phone, and the folder for phone files',
+      JSON.stringify(dockOptions) === '["Always show the dock","(Hidden services)","Choose apps…","Theme","Quiet","Start at login","(Send files to phone…)","Send copied text to the phone","Folder for phone files (Downloads)…"]',
+      'the Kainos mark opens the dock options: Always show the dock, Hidden services, Choose apps…, Theme, Quiet, Start at login, then Send files to phone… (greyed out, the phone is away), Send copied text to the phone, and the folder for phone files',
       JSON.stringify(dockOptions),
     );
     const themeItems = await submenuLabels(app, 'Theme');
@@ -2278,7 +3218,8 @@ async function run(profile: string): Promise<void> {
     smsPhone = await connectPaired(syncPort, deviceId);
     smsPhone.share(fakeFolders());
     await poll(() => page.locator('#phone').innerText(), (t) => /Pixel 9\s*connected/.test(t), 5000);
-    await page.locator('#phone').click();
+    await revealActiveDock(app, page);
+    await clickInDock(app, page, page.locator('#phone'));
     await poll(() => menus(app), (all) => all.at(-1)?.labels.includes('Browse phone files…') === true, 5000);
     await clickMenuItem(app, 'Browse phone files…');
     const openFiles = await poll(async () => app.windows().find((w) => w.url().endsWith('/renderer/phone-files.html')), Boolean, 5000);
@@ -2288,7 +3229,8 @@ async function run(profile: string): Promise<void> {
     smsPhone = undefined;
     await poll(() => page.locator('#phone').innerText(), (t) => t.includes('not connected'), 5000);
 
-    await page.locator('#phone').click();
+    await revealActiveDock(app, page);
+    await clickInDock(app, page, page.locator('#phone'));
     await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Open Texts', 5000);
     const phoneItems = await menuItems(app);
     check(JSON.stringify(phoneItems) === '["Open Texts","(Ring phone)","(Send files to phone…)","(Browse phone files…)","Connect another phone…","Forget Pixel 9…"]', 'the phone island opens Open Texts, Ring phone, Send files to phone… and Browse phone files… (greyed out, the phone is away), Connect another phone… and Forget this phone', JSON.stringify(phoneItems));
@@ -2298,7 +3240,8 @@ async function run(profile: string): Promise<void> {
     const resetHeading = await poll(async () => await openFiles?.locator('#current').innerText(), (t) => t === 'Shared folders', 5000);
     check(resetHeading === 'Shared folders', 'forgetting the phone returns the open Phone files window to Shared folders', resetHeading);
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('/renderer/phone-files.html'))?.close());
-    await page.locator('#phone').click();
+    await revealActiveDock(app, page);
+    await clickInDock(app, page, page.locator('#phone'));
     check((await poll(() => activeIndex(page), (index) => index === nth('inbox'), 3000)) === nth('inbox'), 'with no phone, the phone island opens the Texts page to connect one');
     const forgotten = await poll(() => inService<string>(app, 'inbox', 'document.body.innerText'), (t) => /Connect your phone/.test(t), 5000);
     check(/Connect your phone/.test(forgotten), '... where Texts asks to connect a phone again');
@@ -2314,7 +3257,8 @@ async function run(profile: string): Promise<void> {
         app.evaluate(({ webContents, session }) => webContents.getAllWebContents().filter((c) => !c.isDestroyed() && c.session === session.fromPartition('persist:service-streamroom')).length);
       const savedAsleep = () => (JSON.parse(readFileSync(stateFile, 'utf8')) as { hibernatedServiceIds?: string[] }).hibernatedServiceIds?.join(' ') ?? '';
       const openMenu = async (label: string) => {
-        await tab(page, 'streamroom').click({ button: 'right' });
+        await revealActiveDock(app, page);
+        await rightClickTab(app, page, 'streamroom');
         return (await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === label, 5000)).at(-1)?.labels[0] === label;
       };
       check((await status(page, 'streamroom')) === 'hibernated' && (await tabState(page, 'streamroom')) === 'asleep:', 'Streamroom starts hibernated, with a moon on its tab', `${await status(page, 'streamroom')} ${await tabState(page, 'streamroom')}`);
@@ -2325,7 +3269,7 @@ async function run(profile: string): Promise<void> {
       await page.mouse.move(2, 2);
       await screenshot(app, '05-streamroom-hibernating');
 
-      await tab(page, 'streamroom').click();
+      await clickTab(app, page, 'streamroom');
       const woke = await poll(() => status(page, 'streamroom'), (value) => value === 'ready', 60_000);
       check(woke === 'ready' && (await activeTab(page)) === 'streamroom', 'opening its tab wakes Streamroom and shows it', `${woke}, active ${await activeTab(page)}`);
       check((await pageViews()) === SERVICE_IDS.length && (await tabState(page, 'streamroom')) === ':', '... with a page of its own again and no moon', `${await pageViews()} views`);
@@ -2334,8 +3278,8 @@ async function run(profile: string): Promise<void> {
       await sleep(1500);
       await screenshot(app, '06-streamroom-awake');
 
-      // Screen sharing: Streamroom's request reaches the picker (stubbed here to offer nothing,
-      // which the page sees as a cancelled share); Discord's never does.
+      // Screen sharing: Streamroom and Discord reach the picker (stubbed here to offer nothing,
+      // which the page sees as a cancelled share); WhatsApp never does.
       await app.evaluate(({ desktopCapturer }) => {
         const g = globalThis as Record<string, unknown>;
         g.__pickerAsked = 0;
@@ -2350,8 +3294,11 @@ async function run(profile: string): Promise<void> {
       // Electron reports a picker closed without a choice as AbortError, a refusal as NotAllowedError.
       check(asked === 1 && roomShare === 'AbortError', 'Streamroom may share the screen: its request opens the picker, and closing it cancels', `${asked} picker, page got ${roomShare}`);
       const discordShare = await share('discord');
-      const askedAfter = await app.evaluate(() => (globalThis as Record<string, unknown>).__pickerAsked as number);
-      check(askedAfter === 1 && discordShare === 'NotAllowedError', 'Discord may not: its request is refused without reaching a picker', `${askedAfter} picker, page got ${discordShare}`);
+      const askedAfterDiscord = await app.evaluate(() => (globalThis as Record<string, unknown>).__pickerAsked as number);
+      check(askedAfterDiscord === 2 && discordShare === 'AbortError', 'Discord may share the screen too: its request opens the picker', `${askedAfterDiscord} picker, page got ${discordShare}`);
+      const whatsappShare = await share('whatsapp');
+      const askedAfterWhatsapp = await app.evaluate(() => (globalThis as Record<string, unknown>).__pickerAsked as number);
+      check(askedAfterWhatsapp === 2 && whatsappShare === 'NotAllowedError', 'WhatsApp may not: its request is refused without reaching a picker', `${askedAfterWhatsapp} picker, page got ${whatsappShare}`);
 
       check(await openMenu('Reload Streamroom'), "Streamroom's menu opens");
       check(
@@ -2521,7 +3468,7 @@ async function run(profile: string): Promise<void> {
         check((await activeTab(page)) === 'whatsapp', 'a missed pointerup does not select the dragged service', await activeTab(page));
         check(await lowerDock(app, 'whatsapp'), 'a missed pointerup does not hold the dock open');
         await revealDock(app, page, 'whatsapp');
-        await tab(page, 'discord').click();
+        await clickTab(app, page, 'discord');
         check((await poll(() => activeTab(page), (id) => id === 'discord', 3000)) === 'discord', 'a deliberate click after a missed pointerup still selects');
         await pressShortcut(app, page, 'dock', digit('whatsapp'));
       }
@@ -2547,7 +3494,7 @@ async function run(profile: string): Promise<void> {
       await page.mouse.click(1, 1);
       check(await lowerDock(app, 'whatsapp'), 'Escape cancellation does not hold the dock open');
       await revealDock(app, page, 'whatsapp');
-      await tab(page, 'discord').click();
+      await clickTab(app, page, 'discord');
       check((await poll(() => activeTab(page), (id) => id === 'discord', 3000)) === 'discord', 'a deliberate click after Escape and release still selects');
       await pressShortcut(app, page, 'dock', digit('whatsapp'));
       await revealDock(app, page, 'whatsapp');
@@ -2592,7 +3539,7 @@ async function run(profile: string): Promise<void> {
 
       // A click with no movement still selects.
       await revealDock(app, page, 'whatsapp');
-      await tab(page, 'messenger').click();
+      await clickTab(app, page, 'messenger');
       check((await poll(() => activeTab(page), (id) => id === 'messenger', 3000)) === 'messenger' && (await tabOrder(page)) === 'inbox proton-mail whatsapp discord messenger streamroom', 'a click without movement still selects the service', await activeTab(page));
 
       // Ctrl+digits follow the dock as it is now.
@@ -2620,29 +3567,33 @@ async function run(profile: string): Promise<void> {
       check((await dockFocus(page)) === 2 && (await tabOrder(page)) === 'inbox proton-mail whatsapp discord messenger streamroom', 'Left alone moves focus, not the tab', String(await dockFocus(page)));
 
       // Move left and right from the tab's menu.
-      await tab(page, 'discord').click({ button: 'right' });
+      await revealActiveDock(app, page);
+      await rightClickTab(app, page, 'discord');
       await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Reload Discord', 5000);
       check(JSON.stringify(await menuItems(app)) === '["Reload Discord","Hibernate","In the background","Unmute notifications","Move left","Move right","Hide from dock","Sign out of Discord…"]', "Discord's menu has Hibernate, Move left, Move right and Hide from dock", JSON.stringify(await menuItems(app)));
       await clickMenuItem(app, 'Move left');
       check((await poll(() => tabOrder(page), (o) => o === 'inbox proton-mail discord whatsapp messenger streamroom', 3000)) === 'inbox proton-mail discord whatsapp messenger streamroom', 'Move left moves Discord one place left', await tabOrder(page));
-      await tab(page, 'discord').click({ button: 'right' });
+      await revealActiveDock(app, page);
+      await rightClickTab(app, page, 'discord');
       await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Reload Discord', 5000);
       await clickMenuItem(app, 'Move right');
       check((await poll(() => tabOrder(page), (o) => o === 'inbox proton-mail whatsapp discord messenger streamroom', 3000)) === 'inbox proton-mail whatsapp discord messenger streamroom', 'Move right moves it back', await tabOrder(page));
-      await tab(page, 'inbox').click({ button: 'right' });
+      await revealActiveDock(app, page);
+      await rightClickTab(app, page, 'inbox');
       await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Reload Texts', 5000);
       check(JSON.stringify(await menuItems(app)) === '["Reload Texts","Mute notifications","(Move left)","Move right","Sign out of Texts…"]', 'the first tab cannot move left, and Texts cannot be hidden', JSON.stringify(await menuItems(app)));
 
       // Hide from dock: the active Messenger hands over to Discord before it, not to the
       // hibernating Streamroom after it.
-      await tab(page, 'messenger').click();
+      await revealActiveDock(app, page);
+      await clickTab(app, page, 'messenger');
       await poll(() => activeTab(page), (id) => id === 'messenger', 3000);
       await lowerDock(app, 'messenger');
       const full = (await revealDock(app, page, 'messenger'))!;
-      await page.locator('#dock-options').click();
+      await clickInDock(app, page, page.locator('#dock-options'));
       await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Always show the dock', 5000);
-      check(JSON.stringify(await menuItems(app)) === '["Always show the dock","(Hidden services)","Choose apps…","Theme","Start at login","(Send files to phone…)","Send copied text to the phone","Folder for phone files (Downloads)…"]', 'with nothing hidden, Hidden services is there but greyed out', JSON.stringify(await menuItems(app)));
-      await tab(page, 'messenger').click({ button: 'right' });
+      check(JSON.stringify(await menuItems(app)) === '["Always show the dock","(Hidden services)","Choose apps…","Theme","Quiet","Start at login","(Send files to phone…)","Send copied text to the phone","Folder for phone files (Downloads)…"]', 'with nothing hidden, Hidden services is there but greyed out', JSON.stringify(await menuItems(app)));
+      await rightClickTab(app, page, 'messenger');
       await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Reload Messenger', 5000);
       await clickMenuItem(app, 'Hide from dock');
       check((await poll(() => tabOrder(page), (o) => o === 'inbox proton-mail whatsapp discord streamroom', 3000)) === 'inbox proton-mail whatsapp discord streamroom', 'Hide from dock takes the Messenger tab out', await tabOrder(page));
@@ -2660,7 +3611,8 @@ async function run(profile: string): Promise<void> {
       check((await activeTab(page)) === 'discord', 'with Messenger hidden, Ctrl+4 is Discord, the fourth tab', await activeTab(page));
 
       // Hidden services brings it back in its old place.
-      await page.locator('#dock-options').click();
+      await revealActiveDock(app, page);
+      await clickInDock(app, page, page.locator('#dock-options'));
       await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Always show the dock', 5000);
       const hiddenItems = await submenuLabels(app, 'Hidden services');
       check(JSON.stringify(hiddenItems) === '["Show Messenger"]', 'Hidden services lists Messenger', JSON.stringify(hiddenItems));
@@ -2671,7 +3623,7 @@ async function run(profile: string): Promise<void> {
       check(widened !== null && Math.abs(widened.width - full.width) <= 1, '... and the floating dock grows back to its full width (within a pixel of rounding)', `${widened?.width} (was ${full.width})`);
 
       // Hidden again for the second launch.
-      await tab(page, 'messenger').click({ button: 'right' });
+      await rightClickTab(app, page, 'messenger');
       await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Reload Messenger', 5000);
       await clickMenuItem(app, 'Hide from dock');
       await poll(() => tabOrder(page), (o) => o === 'inbox proton-mail whatsapp discord streamroom', 3000);
@@ -2735,7 +3687,7 @@ async function run(profile: string): Promise<void> {
     check(relaunched === 'dock carbon, texts carbon', 'second launch keeps Carbon on the dock and the Texts page', relaunched);
     const relaunchedBackground = await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().find((w) => w.contentView.children.length > 0)!.getBackgroundColor().toLowerCase());
     check(relaunchedBackground === '#000000', "... and paints the window in Carbon's black from the start", relaunchedBackground);
-    await page.locator('#dock-options').click();
+    await clickInDock(app, page, page.locator('#dock-options'));
     await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Always show the dock', 5000);
     await clickMenuItem(app, 'Always show the dock');
     await pointer(app, 'dock', 'mouseLeave', 0, 0);

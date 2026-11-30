@@ -365,6 +365,16 @@ ol {
   color: var(--ink-soft);
   font-size: 14px;
 }
+/* Search matches in list previews: raised well with an accent rule under it, so it reads
+   clearly on normal, hovered and selected rows without fighting the unread pill beside it. */
+mark.match {
+  padding: 0 3px;
+  border-radius: 4px;
+  background: var(--well);
+  color: var(--ink);
+  font-weight: 700;
+  box-shadow: inset 0 -2px var(--accent);
+}
 .row-side {
   justify-self: end;
   min-height: 20px;
@@ -617,6 +627,21 @@ ol {
 }
 .bubble[data-failed] {
   box-shadow: inset 0 0 0 2px var(--alert);
+}
+/* A message jumped to from search: an accent ring outside the bubble so incoming, sent and
+   failed bubbles keep their own colours and text contrast. */
+.bubble[data-found] {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  animation: bubble-found 0.7s ease-out;
+}
+@keyframes bubble-found {
+  from {
+    outline-offset: 7px;
+  }
+  to {
+    outline-offset: 3px;
+  }
 }
 .bubble-from {
   display: block;

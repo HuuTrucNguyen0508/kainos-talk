@@ -303,8 +303,18 @@ PyGObject, plus network access. Screenshots go to `.verify/` (git-ignored), or t
   maximised, last active service, muted services, whether the dock is always shown, the theme,
   the dock's service order and hidden services, the hibernating services, each website's
   **In the background** choice, Streamroom's
-  server, added addresses and this PC's port, the apps switched on, and whether they have been
-  chosen.
+  server, added addresses and this PC's port, the apps switched on, whether they have been
+  chosen, and quiet (with its end time, or until turned off).
+- **Quiet** holds back Kainos' desktop notifications for a while: the tabs' own, texts, missed
+  calls and backup notices. The tray and the Kainos mark's menu offer **Quiet for 30 minutes**,
+  **Quiet for 1 hour**, **Quiet until I turn it off** and, while it is on, **Turn off quiet**.
+  Calls still ring through: a ringing phone call, and a tab's notification while that tab rings
+  for a call. Quiet also comes on by itself while any tab shares the screen and ends with the
+  share, unless your own quiet is still on; **Turn off quiet** during a share lets notifications
+  through until that share ends. While quiet, a filled moon sits on the Kainos mark and the tray
+  tooltip says until when. A timed quiet survives a restart until its end; the other until turned
+  off. Notices you asked for yourself (a file received, text copied from the phone) still show.
+  `docs/quiet-and-tab-keys-plan.md` has the details.
 - **Close** hides the window to the tray when a tray is running. On Linux that means a
   StatusNotifierItem host such as a panel or waybar; with none (common on Wayland compositors),
   closing quits.
@@ -312,6 +322,13 @@ PyGObject, plus network access. Screenshots go to `.verify/` (git-ignored), or t
   - Ctrl+1..9 (Cmd on macOS) open the tab in that place in the dock, as you have arranged it
     (hidden services are skipped). The digit is the physical key, so it works on AZERTY without
     Shift.
+  - Ctrl+J (Cmd+J) opens the next tab with something unread, after the open one in dock order and
+    round again; pressing it again walks through every unread tab. The tray's **Open next unread**
+    does the same, and is greyed out while nothing is unread.
+  - Ctrl+Tab (Ctrl on every platform) flips to the tab shown before, and again flips back.
+  - On Hyprland, Thunderbird's native window receives the keys while it has focus. Ctrl+J marks
+    mail as junk and Ctrl+Tab switches Thunderbird tabs. Focus the Kainos dock to use its
+    shortcuts, including Ctrl+1..9.
   - Ctrl+Q (Cmd+Q) quits.
   - F5 or Ctrl+R (Cmd+R) reloads the open service, which picks up a new version of the site
     (Streamroom after a deploy or a restart of its local server). Shift+F5, Ctrl+F5 or Ctrl+Shift+R fetch every file again,

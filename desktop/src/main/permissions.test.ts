@@ -30,10 +30,27 @@ test('denies other origins, other permissions and unknown media types', () => {
   assert.equal(ask('media', 'https://newassets.hcaptcha.com', ['video']), false);
   assert.equal(ask('notifications', 'http://discord.com'), false);
   assert.equal(ask('media', 'https://discord.com', ['screen']), false);
-  for (const permission of ['geolocation', 'clipboard-read', 'automatic-fullscreen', 'display-capture', 'midi', 'openExternal', 'hid']) {
+  for (const permission of ['geolocation', 'clipboard-read', 'automatic-fullscreen', 'midi', 'openExternal', 'hid']) {
     assert.equal(ask(permission), false, permission);
   }
   assert.equal(ask('notifications', ''), false);
+});
+
+test('Discord may share the screen and pick the speaker on its own origin only', () => {
+  assert.equal(ask('display-capture'), true);
+  assert.equal(ask('display-capture', 'https://discord.com/channels/1/2'), true);
+  assert.equal(ask('speaker-selection'), true);
+  assert.equal(ask('display-capture', 'https://newassets.hcaptcha.com'), false);
+  assert.equal(ask('speaker-selection', 'https://newassets.hcaptcha.com'), false);
+  assert.equal(ask('display-capture', 'http://discord.com'), false);
+  assert.equal(ask('speaker-selection', 'http://discord.com'), false);
+  assert.equal(ask('display-capture', 'http://localhost:8080'), false);
+});
+
+test('a service without calls is still denied screen sharing and speaker choice', () => {
+  const whatsapp = findService('whatsapp')!;
+  assert.equal(allowPermission(whatsapp, { permission: 'display-capture', origin: 'https://web.whatsapp.com', mediaTypes: [] }), false);
+  assert.equal(allowPermission(whatsapp, { permission: 'speaker-selection', origin: 'https://web.whatsapp.com', mediaTypes: [] }), false);
 });
 
 const room = withServers(findService('streamroom')!, { current: 'https://rooms.example.org', saved: ['https://rooms.example.org'], localPort: 8080 });

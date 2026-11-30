@@ -2,8 +2,8 @@
 // so muting works and clicking one opens the right service (Electron gives the main process no
 // other hook into a page's notifications), reads the page's own unread counter for services
 // that have one, says whether the page rings or has a call going (so it is never hibernated
-// mid-call, and opening the window shows the call), and reports the pointer at the bottom edge
-// for the auto-hiding dock.
+// mid-call, and opening the window shows the call), says when it shares the screen (Kainos goes
+// quiet meanwhile), and reports the pointer at the bottom edge for the auto-hiding dock.
 import { contextBridge, ipcRenderer } from 'electron';
 import { Channel, type NotificationRequest, type PageActivity } from '../shared/ipc.ts';
 import { findService } from '../shared/services.ts';
@@ -166,9 +166,14 @@ if (counter) {
  * which is how Messenger and Discord ring; a looping sound that is not a ringtone would count
  * too. A change is reported at once when it starts (a sound playing, a capture asked for, a peer
  * connecting); one that stops is seen on the next check, since a stopped track tells nobody.
+ * A screen share (getDisplayMedia) is also told on its own, as it starts and stops, so Kainos
+ * goes quiet while it is on.
  */
-function watchActivity(report: (activity: 'ringing' | 'call' | 'capture' | null) => void, everyMs: number): void {
+function watchActivity(report: (activity: 'ringing' | 'call' | 'capture' | null) => void, reportShare: (sharing: boolean) => void, everyMs: number): void {
   const tracks = new Set<MediaStreamTrack>();
+  /** The tracks of screen shares, a subset of `tracks`. */
+  const screens = new Set<MediaStreamTrack>();
+  let shared = false;
   const peers = new Set<RTCPeerConnection>();
   const sounds = new Set<HTMLAudioElement>();
   /** Capture requests still waiting for an answer, such as an open screen picker. */
@@ -176,6 +181,11 @@ function watchActivity(report: (activity: 'ringing' | 'call' | 'capture' | null)
   let last: 'ringing' | 'call' | 'capture' | null = null;
   const check = () => {
     for (const track of tracks) if (track.readyState === 'ended') tracks.delete(track);
+    for (const track of screens) if (track.readyState === 'ended') screens.delete(track);
+    if (shared !== screens.size > 0) {
+      shared = screens.size > 0;
+      reportShare(shared);
+    }
     for (const peer of peers) if (peer.connectionState === 'closed') peers.delete(peer);
     for (const sound of sounds) if (sound.paused) sounds.delete(sound);
     // Playing for real: a sound still loading or stalled has nothing to play yet.
@@ -212,7 +222,13 @@ function watchActivity(report: (activity: 'ringing' | 'call' | 'capture' | null)
       check();
       return native.apply(this, args).then(
         (stream: MediaStream) => {
-          for (const track of stream.getTracks()) tracks.add(track);
+          for (const track of stream.getTracks()) {
+            tracks.add(track);
+            if (name !== 'getDisplayMedia') continue;
+            screens.add(track);
+            // The user stopping the share outside the page (the system's own Stop) ends it at once.
+            track.addEventListener('ended', check, { once: true });
+          }
           asking--;
           check();
           return stream;
@@ -240,6 +256,9 @@ function watchActivity(report: (activity: 'ringing' | 'call' | 'capture' | null)
   setInterval(check, everyMs);
 }
 
-contextBridge.executeInMainWorld({ func: watchActivity, args: [(activity: PageActivity | null) => ipcRenderer.send(Channel.pageActivity, activity), 2000] });
+contextBridge.executeInMainWorld({
+  func: watchActivity,
+  args: [(activity: PageActivity | null) => ipcRenderer.send(Channel.pageActivity, activity), (sharing: boolean) => ipcRenderer.send(Channel.screenShare, sharing === true), 2000],
+});
 
 reportBottomEdge();

@@ -31,13 +31,17 @@ Request IDs are 1 to 100 characters.
   shared folders. Otherwise `ref` is one the phone handed out (opaque to the PC, 1 to 1000 chars).
 - phone → PC `browseResult` `{ id, ok, error: string | null, path: string[], parent: string | null,
   entries, total }`:
-  - `entries`: at most 500 from `offset`, folders first, then by name (case-insensitive). Each is
+  - `entries`: at most 500 from `offset`, folders first (by name, case-insensitive), then files
+    by modification time newest first (files with no time last, ties by name). Each is
     `{ ref, name, dir, size: integer ≥ 0 | null (null for a folder), mtimeMs: integer ≥ 0 | null,
     mime: string | null }`. `name` is 1 to 255 chars with no `/` or NUL. The phone sends null for
     sizes outside 0..2^53−1 and times outside 0..8,640,000,000,000,000 ms.
   - `path`: the folder names from the shared folder down to this one (empty at the top); `parent`:
     the ref to go up, null at a shared folder (whose parent is the top list) and at the top.
   - `total`: how many entries the folder has in all, for "showing 500 of 1 234" and paging.
+  - Offset 0 reads the folder again. Later pages of the most recent folder use the same sorted
+    listing for up to five minutes, so edits and new files do not shift entries between pages.
+    Reopen the folder to see changes. Each page still checks access to the folder.
   - Failure: `ok` false, `error` short and plain (e.g. "folder no longer shared"), other fields
     empty.
 - PC → phone `fetch` `{ id, ref }`. The phone validates the ref and immediately answers

@@ -5,7 +5,8 @@
    (shared/theme.ts lists them; each --surface there must match). Without data-theme the pages
    match the system: Daylight when it is light, Bakelite when it is dark. Every scheme was
    checked against WCAG at exactly these values, so change them together with the contrast
-   tables and src/renderer/tokens.test.ts. */
+   tables and src/renderer/tokens.test.ts. A pilot lamp (styles.css) is its service's colour in
+   a --lamp-bezel ring: the tile colour on Daylight, the brighter lit colour on the dark themes. */
 :root {
   --dock-h: 64px;
 }
@@ -43,6 +44,8 @@
   --shadow-float: 0 6px 16px rgba(19, 33, 31, 0.2), 0 1px 3px rgba(19, 33, 31, 0.14);
   /* Behind an opened photo, whatever the theme: photos read best on near-black. */
   --scrim: rgb(8 6 5 / 0.86);
+  --lamp-bezel: #ffffff; /* round each pilot lamp: its --surface */
+  --lamp-lit: 0%; /* how much of a lamp's core is its lit colour: none, the tile's own */
 }
 
 /* Match system, when the system is dark: the same values as Bakelite below. */
@@ -76,6 +79,8 @@
     --shadow-island: 0 4px 12px rgba(0, 0, 0, 0.4);
     --shadow-float: 0 6px 16px rgba(0, 0, 0, 0.6), 0 1px 3px rgba(0, 0, 0, 0.5);
     --scrim: rgb(8 6 5 / 0.86);
+    --lamp-bezel: #0e0a08; /* round each pilot lamp: its --strip */
+    --lamp-lit: 100%; /* how much of a lamp's core is its lit colour: all of it */
   }
 }
 
@@ -109,6 +114,8 @@
   --shadow-island: 0 4px 12px rgba(0, 0, 0, 0.4);
   --shadow-float: 0 6px 16px rgba(0, 0, 0, 0.6), 0 1px 3px rgba(0, 0, 0, 0.5);
   --scrim: rgb(8 6 5 / 0.86);
+  --lamp-bezel: #0e0a08; /* round each pilot lamp: its --strip */
+  --lamp-lit: 100%; /* how much of a lamp's core is its lit colour: all of it */
 }
 
 /* Switchboard: teal and ink, sent bubbles in a quiet deep teal, bright teal for unread and actions. */
@@ -141,6 +148,8 @@
   --shadow-island: 0 4px 12px rgba(0, 0, 0, 0.35);
   --shadow-float: 0 6px 16px rgba(0, 0, 0, 0.55), 0 1px 3px rgba(0, 0, 0, 0.45);
   --scrim: rgb(4 8 9 / 0.86);
+  --lamp-bezel: #070d0f; /* round each pilot lamp: its --strip */
+  --lamp-lit: 100%; /* how much of a lamp's core is its lit colour: all of it */
 }
 
 /* Carbon: black, white and greys only, so the services' own logos are the only colour. */
@@ -173,6 +182,8 @@
   --shadow-island: 0 4px 12px rgba(0, 0, 0, 0.5);
   --shadow-float: 0 6px 16px rgba(0, 0, 0, 0.7), 0 1px 3px rgba(0, 0, 0, 0.6);
   --scrim: rgb(0 0 0 / 0.86);
+  --lamp-bezel: #000000; /* round each pilot lamp: its --strip */
+  --lamp-lit: 100%; /* how much of a lamp's core is its lit colour: all of it */
 }
 
 /* Aubergine: a deep coloured dark, plum grounds, orchid sent bubbles, rose for attention. */
@@ -205,6 +216,8 @@
   --shadow-island: 0 4px 12px rgba(0, 0, 0, 0.35);
   --shadow-float: 0 6px 16px rgba(0, 0, 0, 0.55), 0 1px 3px rgba(0, 0, 0, 0.45);
   --scrim: rgb(12 7 17 / 0.86);
+  --lamp-bezel: #170e1f; /* round each pilot lamp: its --strip */
+  --lamp-lit: 100%; /* how much of a lamp's core is its lit colour: all of it */
 }
 
 /* Line icons on the 24 grid, and the Kainos mark, drawn the same in both pages. */

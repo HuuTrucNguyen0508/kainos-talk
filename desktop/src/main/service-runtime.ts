@@ -1,6 +1,6 @@
 import { BrowserWindow, Menu, WebContentsView, clipboard, session, type MenuItemConstructorOptions, type WebContents } from 'electron';
 import { join } from 'node:path';
-import { Channel, parsePageActivity, type PageActivity, type ServiceStatus } from '../shared/ipc.ts';
+import { Channel, parsePageActivity, parseScreenShare, type PageActivity, type ServiceStatus } from '../shared/ipc.ts';
 import { partitionFor, type ServiceDefinition } from '../shared/services.ts';
 import { NO_UNREAD, parseCounterReading, sameUnread, unreadFromPage, type CounterReading, type Unread } from '../shared/unread.ts';
 import { decideNavigation, decidePopupNavigation, decideWindowOpen, isExternalSafe, popupTitle, type PageNavigation } from './navigation.ts';
@@ -8,7 +8,8 @@ import { openExternal } from './open-external.ts';
 import { allowPermission } from './permissions.ts';
 import { handleScreenShare } from './screen-share.ts';
 import { firefoxUserAgent } from './user-agent.ts';
-import { nextStatus, type PageEvent } from './service-status.ts';
+import { createTabRecovery } from './service-recovery.ts';
+import { type PageEvent } from './service-status.ts';
 
 export interface ServiceRuntime {
   /** The service as it is now: Streamroom's address follows the server chosen in its menu. */
@@ -27,6 +28,10 @@ export interface ServiceRuntime {
   fullscreen(): boolean;
   /** Loads the start page again, from scratch. Does nothing while hibernating. */
   restart(): void;
+  /** Retries a scheduled transient failure immediately and resets its backoff. */
+  retryIfFailed(): void;
+  /** Cancels any pending recovery timers on shutdown. */
+  dispose(): void;
   /** Does nothing while hibernating. `ignoreCache` fetches every file again (a hard reload). */
   reload(ignoreCache?: boolean): void;
   /**
@@ -46,6 +51,8 @@ export interface ServiceRuntime {
   busy(): boolean;
   /** The call on this tab: one ringing (in or out), one connecting, connected or in its call window, or none. */
   callPhase(): 'ringing' | 'call' | undefined;
+  /** Whether the page, or its call window, shares the screen. Its changes come through `onChange`. */
+  sharingScreen(): boolean;
   /** Closes the page and its popups, ending its renderer process; the login stays. */
   hibernate(): void;
   /** A new page on the start page. Does nothing unless hibernating. */
@@ -74,6 +81,8 @@ export interface RuntimeOptions {
   readonly background: string;
   /** Start without a page; the service wakes when asked. */
   readonly hibernated: boolean;
+  /** Backoff delays (ms) for automatic retry of transient load failures; defaults to 5 s, 15 s, 30 s, 60 s. */
+  readonly retryDelaysMs?: readonly number[] | undefined;
   readonly onChange: () => void;
   /**
    * A new view to place in the window: the page at startup and each time the service wakes, and
@@ -117,28 +126,36 @@ export function createServiceRuntime(initial: ServiceDefinition, options: Runtim
   }
   if (service.calls) handleScreenShare(ses, (origin) => allowPermission(service, { permission: 'display-capture', origin, mediaTypes: [] }));
 
-  let status: ServiceStatus = options.hibernated ? { kind: 'hibernated' } : { kind: 'loading' };
   let titleUnread: Unread = NO_UNREAD;
   let counter: CounterReading | undefined;
   let unread: Unread = NO_UNREAD;
   let fullscreen = false;
   /** What the page's preload last said it has going. */
   let activity: PageActivity | null = null;
+  /** Whether the page's preload, and its call window's, last said it shares the screen. */
+  let pageSharing = false;
+  let callSharing = false;
   /** Whether the page may sleep out of sight (background throttling on). */
   let sleepOk = false;
+  const recovery = createTabRecovery({
+    hibernated: options.hibernated,
+    delays: options.retryDelaysMs,
+    onReload: (url) => {
+      if (view && !wiping) load(url, true);
+    },
+  });
   /** Recomputes the unread count; a page that is not running has none. */
   const refreshUnread = () => {
-    const next = status.kind === 'failed' || status.kind === 'hibernated' ? NO_UNREAD : unreadFromPage(titleUnread, counter);
+    const kind = recovery.status().kind;
+    const next = kind === 'failed' || kind === 'hibernated' ? NO_UNREAD : unreadFromPage(titleUnread, counter);
     if (sameUnread(next, unread)) return false;
     unread = next;
     return true;
   };
-  const apply = (event: PageEvent) => {
-    const next = nextStatus(status, event);
-    if (next === status) return;
-    status = next;
-    refreshUnread();
-    options.onChange();
+  const apply = (event: PageEvent, activityChanged = false) => {
+    const statusChanged = recovery.onEvent(event);
+    if (statusChanged) refreshUnread();
+    if (statusChanged || activityChanged) options.onChange();
   };
 
   const popups = new Set<BrowserWindow>();
@@ -179,9 +196,12 @@ export function createServiceRuntime(initial: ServiceDefinition, options: Runtim
     contents.on('did-stop-loading', () => applyLive({ kind: 'stop-loading' }));
     contents.on('did-fail-load', (_event, code, description, url, isMainFrame) => applyLive({ kind: 'fail-load', code, description, url, isMainFrame }));
     contents.on('render-process-gone', (_event, details) => {
-      // A crashed page rings and calls no more.
-      if (live()) activity = null;
-      applyLive({ kind: 'gone', reason: details.reason, host: new URL(service.url).host });
+      // A crashed page rings, calls and shares no more.
+      if (!live()) return;
+      const activityChanged = activity !== null || pageSharing;
+      activity = null;
+      pageSharing = false;
+      apply({ kind: 'gone', reason: details.reason, host: new URL(service.url).host }, activityChanged);
     });
     contents.on('page-title-updated', (_event, title) => {
       if (!live()) return;
@@ -194,10 +214,20 @@ export function createServiceRuntime(initial: ServiceDefinition, options: Runtim
       activity = next;
       options.onChange();
     });
+    contents.ipc.on(Channel.screenShare, (_event, raw: unknown) => {
+      const next = parseScreenShare(raw);
+      if (!live() || pageSharing === next) return;
+      pageSharing = next;
+      options.onChange();
+    });
     // The page in the window now is another document, whose preload starts idle. A navigation
     // that was cancelled (a link sent to the browser) leaves the old document and its calls.
     contents.on('did-navigate', () => {
-      if (live()) activity = null;
+      if (!live()) return;
+      activity = null;
+      if (!pageSharing) return;
+      pageSharing = false;
+      options.onChange();
     });
     contents.on('audio-state-changed', () => {
       if (live()) options.onChange();
@@ -293,6 +323,13 @@ export function createServiceRuntime(initial: ServiceDefinition, options: Runtim
     created.setBackgroundColor(background);
     const contents = created.webContents;
     contents.on('will-prevent-unload', (event) => event.preventDefault());
+    const setCallSharing = (sharing: boolean) => {
+      if (call !== created || callSharing === sharing) return;
+      callSharing = sharing;
+      options.onChange();
+    };
+    contents.ipc.on(Channel.screenShare, (_event, raw: unknown) => setCallSharing(parseScreenShare(raw)));
+    contents.on('did-navigate', () => setCallSharing(false));
     contents.on('enter-html-full-screen', () => {
       fullscreen = true;
       options.onChange();
@@ -309,10 +346,16 @@ export function createServiceRuntime(initial: ServiceDefinition, options: Runtim
     });
     contents.on('context-menu', (_event, params) => showPageMenu(contents, params));
     // A crashed call is over; its page goes like a hung-up one.
-    contents.on('render-process-gone', () => setImmediate(endCall));
+    contents.on('render-process-gone', () => {
+      setCallSharing(false);
+      setImmediate(() => {
+        if (call === created) endCall();
+      });
+    });
     contents.once('destroyed', () => {
       if (call !== created) return;
       call = undefined;
+      callSharing = false;
       fullscreen = false;
       options.onViewClosed(created);
       options.onChange();
@@ -341,11 +384,14 @@ export function createServiceRuntime(initial: ServiceDefinition, options: Runtim
   };
 
   /** Loads `url` (a website's start page by default) into the page there is. */
-  const load = (url?: string) => {
+  const load = (url = service.url, keepBackoff = false) => {
     const contents = view?.webContents;
     if (!contents) return;
-    apply({ kind: 'restart' });
-    const loading = service.localPage ? contents.loadFile(join(options.localDir, 'renderer', `${service.localPage}.html`)) : contents.loadURL(url ?? service.url);
+    if (recovery.startLoad({ url, keepBackoff })) {
+      refreshUnread();
+      options.onChange();
+    }
+    const loading = service.localPage ? contents.loadFile(join(options.localDir, 'renderer', `${service.localPage}.html`)) : contents.loadURL(url);
     loading.catch(() => {
       // did-fail-load already reported it.
     });
@@ -363,6 +409,7 @@ export function createServiceRuntime(initial: ServiceDefinition, options: Runtim
     view = createView();
     sleepOk = false;
     activity = null;
+    pageSharing = false;
     options.onViewCreated(view);
     load(url);
   };
@@ -380,7 +427,7 @@ export function createServiceRuntime(initial: ServiceDefinition, options: Runtim
       callInFront = inFront;
       options.onChange();
     },
-    status: () => status,
+    status: () => recovery.status(),
     unread: () => unread,
     setSleepAllowed(next) {
       if (next === sleepOk || !view) return;
@@ -390,11 +437,18 @@ export function createServiceRuntime(initial: ServiceDefinition, options: Runtim
     sleepAllowed: () => sleepOk,
     busy: () => call !== undefined || popups.size > 0 || activity !== null || view?.webContents.isCurrentlyAudible() === true,
     callPhase: () => (activity === 'ringing' ? 'ringing' : call !== undefined || activity === 'call' ? 'call' : undefined),
+    sharingScreen: () => pageSharing || callSharing,
     fullscreen: () => fullscreen,
     restart,
+    retryIfFailed() {
+      if (view && !wiping) recovery.retryIfFailed();
+    },
+    dispose() {
+      recovery.dispose();
+    },
     reload: (ignoreCache = false) => {
       if (!view) return;
-      if (status.kind !== 'ready') restart();
+      if (recovery.status().kind !== 'ready') restart();
       else if (ignoreCache) view.webContents.reloadIgnoringCache();
       else view.webContents.reload();
     },
@@ -407,9 +461,10 @@ export function createServiceRuntime(initial: ServiceDefinition, options: Runtim
       options.onViewClosed(closing);
       // Closing the page ends its renderer process, which is where nearly all its memory is.
       if (!closing.webContents.isDestroyed()) closing.webContents.close({ waitForBeforeUnload: false });
-      status = { kind: 'hibernated' };
+      recovery.hibernate();
       sleepOk = false;
       activity = null;
+      pageSharing = false;
       titleUnread = NO_UNREAD;
       counter = undefined;
       fullscreen = false;
@@ -424,6 +479,7 @@ export function createServiceRuntime(initial: ServiceDefinition, options: Runtim
     },
     async signOut() {
       wiping = true;
+      recovery.suspend();
       // Stop everything that could write the login back (unload handlers, timers, popups)
       // before wiping, or a page can restore its token after the wipe.
       for (const popup of popups) popup.destroy();
@@ -439,6 +495,7 @@ export function createServiceRuntime(initial: ServiceDefinition, options: Runtim
         await ses.clearAuthCache();
       } finally {
         wiping = false;
+        recovery.resume();
         const next = afterWipe;
         afterWipe = undefined;
         // Even after a failed wipe, bring the service back rather than leave a blank page; a

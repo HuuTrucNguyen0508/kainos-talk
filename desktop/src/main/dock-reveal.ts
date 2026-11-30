@@ -36,7 +36,7 @@ export type RevealEvent =
   | { readonly kind: 'drag'; readonly active: boolean }
   /** Escape in the dock. */
   | { readonly kind: 'dismiss' }
-  | { readonly kind: 'active'; readonly active: boolean }
+  | { readonly kind: 'active'; readonly active: boolean; readonly startHidden?: boolean }
   /** The current phase's wait ran out. */
   | { readonly kind: 'timer' };
 
@@ -92,13 +92,16 @@ export function stepReveal(s: RevealState, event: RevealEvent): RevealState {
     case 'drag':
       return settle(s.drag === event.active ? s : { ...s, drag: event.active });
     case 'dismiss':
-      if (!s.active || !onScreen(s.phase)) return { ...s, keyboard: false };
-      return { ...s, phase: 'leaving', keyboard: false, overDock: false, edgeArmed: false };
+      if (!s.active) return { ...s, keyboard: false };
+      return { ...s, phase: onScreen(s.phase) ? 'leaving' : 'hidden', keyboard: false, overDock: false, edgeArmed: false };
     case 'active':
       if (s.active === event.active) return s;
       // Coming back (pinning switched off, fullscreen or a load ended) starts from shown, so the
       // dock the user just saw slides away instead of vanishing; settle hides it if nothing holds it.
-      return event.active ? settle({ ...s, active: true, phase: 'shown' }) : { ...s, active: false, phase: 'hidden' };
+      if (!event.active) return { ...s, active: false, phase: 'hidden', overDock: false };
+      // The chooser already covered the dock. On close it waits for new pointer input.
+      if (event.startHidden) return { ...initialReveal, active: true };
+      return settle({ ...s, active: true, phase: 'shown' });
     case 'timer':
       if (s.phase === 'revealing') return settle({ ...s, phase: 'shown' });
       if (s.phase === 'hiding') return { ...s, phase: 'leaving' };
