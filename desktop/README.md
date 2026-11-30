@@ -63,7 +63,7 @@ PyGObject, plus network access. Screenshots go to `.verify/` (git-ignored), or t
 | `src/main/notifications.ts` | Turns page notifications into native ones; mute and click-to-focus. |
 | `src/preload/app.ts` | The dock page's only API, `window.kainos`. |
 | `src/preload/service.ts` | Routes each page's `Notification` calls through the app (see below). |
-| `src/main/vencord.ts` | Downloads the pinned Vencord build and loads it into Discord's session. |
+| `src/main/vencord.ts` | Unpacks the pinned Vencord build shipped with the app and loads it into Discord's session. |
 | `src/renderer/` | The dock page (the floating islands or the strip, plus the loading and failed notices over the whole window) and the Texts page: plain TypeScript and CSS, no framework. `tokens.css` holds the five colour themes, one block each (`src/shared/theme.ts` lists them for main). |
 
 ## Behaviour notes
@@ -84,14 +84,13 @@ PyGObject, plus network access. Screenshots go to `.verify/` (git-ignored), or t
   anything else shows the app icon.
 - **Vencord** runs in the Discord tab with its settings, plugins, themes and QuickCSS editor.
   The app loads the official Chrome extension build (`extension-chrome.zip` from Vencord's
-  `devbuild` release) into the Discord session with Electron's extension support. It is kept in
-  `vencord/extension/` in the userData folder. Only one build runs: the one pinned by its
-  SHA-256 in `VENCORD_BUILD` (`src/shared/vencord.ts`), so code in the signed-in Discord page
-  changes only with a Kainos build. A kept copy of it loads with no download; without one, the app
-  downloads the build, loads it only if it matches, and reloads Discord. Vencord replaces
-  `devbuild` in place every few days, so once it moves on, a fresh install gets no Vencord until
-  the pin is moved: download the zip, check it, and put its `sha256sum` and version in
-  `VENCORD_BUILD`. Electron cannot run the
+  `devbuild` release) into the Discord session with Electron's extension support. The build ships
+  with the app (`vendor/vencord/`, packaged as `resources/vencord/`), so a fresh install gets
+  Vencord with no download, and it is unpacked once into `vencord/extension/` in the userData
+  folder. Only one build runs: the one pinned by its SHA-256 in `VENCORD_BUILD`
+  (`src/shared/vencord.ts`), so code in the signed-in Discord page changes only with a Kainos
+  build. Vencord replaces `devbuild` in place on every commit, so a newer build comes only by
+  moving the pin; `vendor/vencord/README.md` says how. Electron cannot run the
   extension's service worker (keyboard shortcut commands) or its header rules, so the app drops
   the first and applies the second itself: Discord's content security policy is removed, and
   stylesheets from `raw.githubusercontent.com` are served as CSS, so themes can load from any

@@ -4,8 +4,10 @@
   "description": "One app for Proton Mail, Discord and WhatsApp.",
   "license": "MIT",
   "packageManager": "pnpm@12.19.0",
+  "type": "module",
   "scripts": {
     "build": "pnpm --filter desktop build",
+    "release-check": "node scripts/release-check.ts",
     "start": "pnpm --filter desktop start",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck"

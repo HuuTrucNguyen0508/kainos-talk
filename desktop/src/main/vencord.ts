@@ -1,28 +1,28 @@
-import { net, session, type Session, type WebContents } from 'electron';
+import { session, type Session, type WebContents } from 'electron';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { unzipSync } from 'fflate';
 import { partitionFor, type ServiceDefinition } from '../shared/services.ts';
-import { VENCORD_BUILD, VENCORD_URL, checkPinned, extensionFiles, refreshThemesScript, vencordHeaders } from '../shared/vencord.ts';
+import { VENCORD_BUILD, checkPinned, extensionFiles, refreshThemesScript, vencordHeaders } from '../shared/vencord.ts';
 
-/** Marks which download a folder holds. */
+/** Marks which build a folder holds. */
 const SOURCE_FILE = '.kainos-source-sha256';
 
 export interface VencordOptions {
   /** Where the extension is kept between launches. */
   readonly dir: string;
+  /** The pinned build's zip, shipped with the app. */
+  readonly zip: string;
   /** The services that run Vencord. */
   readonly services: readonly ServiceDefinition[];
-  /** Called once Vencord is installed, to reload pages that started without it. */
-  readonly onFirstInstall: () => void;
 }
 
 /**
  * Loads the pinned Vencord build into its services' sessions. Await it before those pages
  * start loading, or their first load runs without it.
  *
- * A kept copy of the pinned build loads with no download. Otherwise (a first launch, or a Kainos
- * build that moved the pin) the build is downloaded and loaded only if it is the pinned one.
+ * A kept copy of the pinned build loads as it is. Otherwise (a first launch, a Kainos build that
+ * moved the pin, or a kept copy that fails to load) the zip shipped with the app is unpacked first.
  */
 export async function startVencord(options: VencordOptions): Promise<void> {
   const current = join(options.dir, 'extension');
@@ -38,18 +38,15 @@ export async function startVencord(options: VencordOptions): Promise<void> {
 
   if (readSource(current) === VENCORD_BUILD.sha256 && existsSync(join(current, 'manifest.json')) && (await loadInto(sessions, current))) return;
 
-  void (async () => {
-    try {
-      const response = await net.fetch(VENCORD_URL, { cache: 'no-store' });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const zip = new Uint8Array(await response.arrayBuffer());
-      checkPinned(zip);
-      writeExtension(current, extensionFiles(unzipSync(zip)), VENCORD_BUILD.sha256);
-      if (await loadInto(sessions, current)) options.onFirstInstall();
-    } catch (error) {
-      console.warn('Could not install Vencord:', error);
-    }
-  })();
+  try {
+    const zip = new Uint8Array(readFileSync(options.zip));
+    checkPinned(zip);
+    writeExtension(current, extensionFiles(unzipSync(zip)), VENCORD_BUILD.sha256);
+  } catch (error) {
+    console.warn('Could not install Vencord:', error);
+    return;
+  }
+  await loadInto(sessions, current);
 }
 
 async function loadInto(sessions: readonly Session[], dir: string): Promise<boolean> {

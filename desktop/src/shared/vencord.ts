@@ -5,35 +5,33 @@
 
 import { createHash } from 'node:crypto';
 
-/** The official build, rebuilt by Vencord's CI on every commit and replaced in place. */
-export const VENCORD_URL = 'https://github.com/Vendicated/Vencord/releases/download/devbuild/extension-chrome.zip';
-
 /**
- * The one build Kainos loads: code that runs in the signed-in Discord page changes only with a
- * Kainos build. Vencord publishes no fixed versions, only `devbuild` replaced in place, so a
- * newer download is refused until this is moved on. To move it: download VENCORD_URL, check
- * it, and put its `sha256sum` and its manifest's version here.
+ * The one build Kainos loads, shipped with the app in `vendor/vencord/` (packaged as
+ * `resources/vencord/`): code that runs in the signed-in Discord page changes only with a Kainos
+ * build, and a fresh install needs no download. Vencord publishes no fixed versions, only its
+ * `devbuild` release, replaced in place on every commit, so the build is kept here. To move it,
+ * follow `vendor/vencord/README.md`.
  */
 export const VENCORD_BUILD = {
-  version: '1.15.18',
-  sha256: 'a11ebfd94b7bc4b89297f0943e5e3af93c226cc597c0979f1c107f9cc5ec85b7',
+  version: '1.15.20',
+  sha256: '3a36212ee9b46ca1197909a35c5a4044606987eeaa93054c1e0fc930e21203d8',
 } as const;
 
-/** SHA-256 of a download, lower-case hex, as `sha256sum` prints it. */
+/** SHA-256 of a file, lower-case hex, as `sha256sum` prints it. */
 export const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
-/** Throws unless the download is the pinned build. */
+/** Throws unless the zip is the pinned build. */
 export function checkPinned(zip: Uint8Array): void {
   const got = sha256(zip);
   if (got !== VENCORD_BUILD.sha256) {
-    throw new Error(`Vencord's download (sha256 ${got}) is not the build Kainos is pinned to (${VENCORD_BUILD.version}, ${VENCORD_BUILD.sha256}); Kainos goes on without a newer one until the pin moves`);
+    throw new Error(`Vencord's zip (sha256 ${got}) is not the build Kainos is pinned to (${VENCORD_BUILD.version}, ${VENCORD_BUILD.sha256})`);
   }
 }
 
 const REQUIRED = ['manifest.json', 'content.js', 'dist/Vencord.js', 'dist/Vencord.css'];
 
 /**
- * Checks an unzipped download and returns the files to write, or throws.
+ * Checks the unzipped build and returns the files to write, or throws.
  *
  * Only Vencord Web with all its parts gets through, and no path may leave the extension folder.
  * The manifest loses what Electron cannot run: its service worker (keyboard shortcut commands)
@@ -44,15 +42,15 @@ export function extensionFiles(zip: Readonly<Record<string, Uint8Array>>): Map<s
   for (const [path, bytes] of Object.entries(zip)) {
     if (path.endsWith('/')) continue;
     if (path.startsWith('/') || path.includes('\\') || path.split('/').some((part) => part === '..' || part === '.' || part === '')) {
-      throw new Error(`unsafe path in download: ${path}`);
+      throw new Error(`unsafe path in Vencord's zip: ${path}`);
     }
     files.set(path, bytes);
   }
-  for (const path of REQUIRED) if (!files.has(path)) throw new Error(`download is missing ${path}`);
+  for (const path of REQUIRED) if (!files.has(path)) throw new Error(`Vencord's zip is missing ${path}`);
 
   const manifest: unknown = JSON.parse(new TextDecoder().decode(files.get('manifest.json')));
   if (typeof manifest !== 'object' || manifest === null || (manifest as { name?: unknown }).name !== 'Vencord Web') {
-    throw new Error('download is not Vencord Web');
+    throw new Error('zip is not Vencord Web');
   }
   const { background: _worker, commands: _commands, declarative_net_request: _rules, ...rest } = manifest as Record<string, unknown>;
   files.set('manifest.json', new TextEncoder().encode(JSON.stringify(rest)));

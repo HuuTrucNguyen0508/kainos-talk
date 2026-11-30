@@ -192,13 +192,8 @@ async function start(): Promise<void> {
   // Before the service pages start loading, or Discord's first load runs without Vencord.
   await startVencord({
     dir: join(app.getPath('userData'), 'vencord'),
+    zip: app.isPackaged ? join(process.resourcesPath, 'vencord', 'extension-chrome.zip') : join(app.getAppPath(), 'vendor', 'vencord', 'extension-chrome.zip'),
     services: SERVICES.filter((service) => service.clientMod === 'vencord'),
-    onFirstInstall: () => {
-      // Pages made after this already load with Vencord. A hibernating Discord stays asleep;
-      // it gets Vencord when it wakes.
-      if (!runtimesReady) return;
-      for (const runtime of runtimes) if (runtime.service.clientMod === 'vencord') runtime.reload();
-    },
   });
   // Desktop Vencord's themes folder: themes uploaded in the Discord tab follow their files there.
   const vencordThemes = mirrorVencordThemes(join(app.getPath('appData'), 'Vencord', 'themes'));

@@ -68,9 +68,19 @@ The Android build needs JDK 17 and the Android SDK. A release APK is signed only
 `storeFile`, `storePassword`, `keyAlias` and `keyPassword`; without them it is unsigned, and with
 only some of them the build stops. `KAINOS_SMOKE_APP=desktop/release/linux-unpacked/kainos-talk
 node desktop/test/smoke.ts` runs the desktop smoke test against the packaged app. The **Windows
-build** workflow (GitHub Actions, run by hand) builds the Windows files on Windows, runs the desktop
-unit tests there and checks the packaged app starts; its artifact holds the `.exe` files.
+build** workflow (GitHub Actions) runs on every push to `main`: it builds the Windows files on
+Windows, runs the desktop unit tests there and checks the packaged app starts; its artifact holds
+the `.exe` files.
+
+A release goes out only from a commit that workflow passed on. Bump the version in
+`desktop/package.json` and `android/app/build.gradle.kts`, push the commit, then run
+`pnpm release-check <full sha>`. It passes only when the Windows build passed on that exact
+commit, the commit holds the same files as the checkout the AppImage and APK are built from, and
+both versions agree, and it prints the tag and the command that downloads the `.exe` files. Give
+`gh release create` that full sha as `--target`.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The desktop app ships an unmodified build of
+[Vencord](https://github.com/Vendicated/Vencord), which is GPL-3.0; its licence and source are
+listed in [desktop/vendor/vencord](desktop/vendor/vencord/README.md).

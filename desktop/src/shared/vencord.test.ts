@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { unzipSync } from 'fflate';
 import { VENCORD_BUILD, checkPinned, extensionFiles, refreshThemesScript, sha256, vencordHeaders } from './vencord.ts';
 
 const text = (value: string) => new TextEncoder().encode(value);
@@ -32,6 +34,13 @@ test('keeps every file of a Vencord Web download, minus what Electron cannot run
   assert.equal(written.background, undefined);
   assert.equal(written.commands, undefined);
   assert.equal(written.declarative_net_request, undefined);
+});
+
+test('the build shipped in vendor/vencord is the pinned one, complete', () => {
+  const zip = new Uint8Array(readFileSync(new URL('../../vendor/vencord/extension-chrome.zip', import.meta.url)));
+  checkPinned(zip);
+  const written = JSON.parse(new TextDecoder().decode(extensionFiles(unzipSync(zip)).get('manifest.json')));
+  assert.equal(written.version, VENCORD_BUILD.version);
 });
 
 test('refuses paths that leave the extension folder', () => {

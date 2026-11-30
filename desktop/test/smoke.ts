@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { callEntry, connectPaired, conversation, liveCall, startPairing, type FakeNode, type FakePhoneLink } from './fake-phone.ts';
 import { markPng } from '../src/main/app-icon.ts';
 import { Channel } from '../src/shared/ipc.ts';
+import { VENCORD_BUILD } from '../src/shared/vencord.ts';
 
 const desktop = fileURLToPath(new URL('..', import.meta.url));
 // KAINOS_VERIFY_DIR moves the screenshots elsewhere, for example to keep an earlier set.
@@ -1591,6 +1592,8 @@ async function welcome(profile: string): Promise<void> {
     await stubMenusAndDialogs(app);
     const choose = await findPage(app, '/renderer/apps.html');
     check(choose !== undefined, 'first launch opens on Choose your apps');
+    const vencord = await app.evaluate(({ session }) => session.fromPartition('persist:service-discord').extensions.getAllExtensions().map((e) => `${e.name} ${e.version}`));
+    check(JSON.stringify(vencord) === JSON.stringify([`Vencord Web ${VENCORD_BUILD.version}`]), '... with the pinned Vencord already in Discord, from the app itself with the network blocked', JSON.stringify(vencord));
     if (!choose) return;
     await choose.waitForSelector('.app');
     const first = {

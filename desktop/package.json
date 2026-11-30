@@ -1,7 +1,7 @@
 {
   "name": "desktop",
   "private": true,
-  "version": "0.4.2",
+  "version": "0.4.3",
   "license": "MIT",
   "description": "Kainos Talk desktop app",
   "main": "dist/main.cjs",
@@ -43,6 +43,12 @@
     "files": [
       "dist/**",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "vendor/vencord",
+        "to": "vencord"
+      }
     ],
     "linux": {
       "target": [
