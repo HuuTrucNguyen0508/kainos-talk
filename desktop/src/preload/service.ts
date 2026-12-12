@@ -11,11 +11,6 @@ import { findService } from '../shared/services.ts';
 import type { CounterReading } from '../shared/unread.ts';
 import { reportBottomEdge } from './bottom-edge.ts';
 
-ipcRenderer.on(SearchChannel.count, (_event, id: number, query: string) => {
-  const matches = countPageMatches(document.body?.innerText ?? '', query);
-  ipcRenderer.send(SearchChannel.counted, id, matches);
-});
-
 interface Bridge {
   show(request: Omit<NotificationRequest, 'id'>): number;
   close(id: number): void;
@@ -152,6 +147,11 @@ function presentAsFirefox(userAgent: string): void {
 if (firefox && findService(serviceId)?.googleSignIn && location.hostname === 'accounts.google.com') {
   contextBridge.executeInMainWorld({ func: presentAsFirefox, args: [firefox] });
 }
+
+ipcRenderer.on(SearchChannel.count, (_event, id: number, query: string) => {
+  const matches = countPageMatches(document.body?.innerText ?? '', query);
+  ipcRenderer.send(SearchChannel.counted, id, matches);
+});
 
 const counter = findService(serviceId)?.unreadCounter;
 if (counter) {
