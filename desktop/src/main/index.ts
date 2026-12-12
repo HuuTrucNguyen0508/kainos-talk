@@ -391,7 +391,10 @@ async function start(): Promise<void> {
   }
   /** The phone sync, running only while Texts is on: off, nothing listens on the network. */
   let sms: SmsSync | undefined;
+  const ozone = app.commandLine.getSwitchValue('ozone-platform');
+  const wayland = process.platform === 'linux' && (ozone === 'wayland' || ((!ozone || ozone === 'auto') && !!process.env.WAYLAND_DISPLAY));
   const panel = createPanel({
+    parent: win,
     icon: icons.plain,
     background: themeBackground,
     content: (tab) => panelContent(tab, {
@@ -401,7 +404,7 @@ async function start(): Promise<void> {
       }),
       inbox: sms?.state(),
       clipboard: state.sendClipboard,
-      keys: !!state.globalKeys,
+      keys: wayland ? undefined : !!state.globalKeys,
       quiet: quietLabel(quietNow(), clockTime),
       catchUp,
       hasUnread: nextUnreadTab() !== undefined,
@@ -992,7 +995,7 @@ async function start(): Promise<void> {
     panel.update();
     if (!quiet && !sharing && heldSinceSummary) {
       heldSinceSummary = false;
-      if (catchUp.total) notifyDesktop('Quiet ended', 'Open Catch up to see what you missed.', () => panel.show('catch-up'));
+      if (catchUp.total) notifyDesktop('Notifications resumed', 'Open Catch up to see what you missed.', () => panel.show('catch-up'));
     }
     const menuKey = JSON.stringify([catchUp.total, nextUnreadTab() !== undefined, quiet, sms?.state().phone?.connected === true]);
     if (tray && menuKey !== trayKey) {
@@ -1093,6 +1096,7 @@ async function start(): Promise<void> {
   }
 
   function setGlobalKeys(enable: boolean): void {
+    if (wayland) return;
     if (!enable) {
       for (const key of Object.values(GLOBAL_KEYS)) globalShortcut.unregister(key);
     } else if (!registerKeys(globalShortcut, () => panel.show('commands'), openNext)) {

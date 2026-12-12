@@ -8,7 +8,7 @@ export interface Controls {
   apps: readonly { id: string; name: string; unread: string }[];
   inbox: SmsState | undefined;
   clipboard: boolean;
-  keys: boolean;
+  keys: boolean | undefined;
   hasUnread: boolean;
   quiet: string | undefined;
   catchUp: CatchUp;
@@ -107,7 +107,11 @@ export function panelContent(tab: PanelTab, c: Controls): PanelContent {
       ...(phone ? [{ id: 'phone', icon: 'phone' as const, label: 'Phone controls', detail: phone.name.slice(0, 60), stay: true, run: () => c.show('phone') }, ...shared] : texts ? [link] : []),
       { id: 'quiet', icon: 'quiet', label: c.quiet ? 'Turn off Quiet' : 'Quiet for 30 minutes', detail: c.quiet ?? 'Hold notifications except calls', stay: true, run: c.toggleQuiet },
       { id: 'choose', icon: 'app', label: 'Choose apps…', run: c.choose },
-      { id: 'keys', icon: 'keys', label: 'Global shortcuts', detail: 'Ctrl+Alt+P for commands, Ctrl+Alt+J for next unread', checked: c.keys, stay: true, run: c.toggleKeys },
+      { id: 'keys', icon: 'keys', label: 'Global shortcuts',
+        ...(c.keys === undefined
+          ? { disabled: true, detail: 'On Wayland, bind kainos-talk --commands and kainos-talk --next-unread in your desktop settings.' }
+          : { checked: c.keys, detail: 'Ctrl+Alt+P for commands, Ctrl+Alt+J for next unread' }),
+        stay: true, run: c.toggleKeys },
     ],
   };
 }

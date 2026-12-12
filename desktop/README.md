@@ -55,9 +55,10 @@ destinations for the latest 100 groups in memory. Quitting clears them.
 
 ## Outside the window
 
-Turn on **Global shortcuts** in Commands for Ctrl+Alt+P to open Commands and Ctrl+Alt+J to open
-the next unread tab. If either shortcut is unavailable, Kainos leaves both off. You can also bind
-these commands in your desktop settings. Use the path to your AppImage, installed executable or
+On Wayland, including Hyprland, assign shortcuts in your desktop settings using the commands
+below. On Windows and X11 you can also turn on **Global shortcuts** in Commands for Ctrl+Alt+P
+to open Commands and Ctrl+Alt+J to open the next unread tab. If either registration fails,
+Kainos leaves both off. Use the path to your AppImage, installed executable or
 `desktop/bin/kainos-talk` in place of `kainos-talk`.
 
 ```sh
@@ -294,7 +295,9 @@ kainos-talk --open discord
   - Pair on the local network first. Select this computer in the phone app, compare the six
     digits and confirm on both devices. To replace the paired phone, select **Connect another
     phone…** in the Phone panel. The PC accepts pairing requests for two minutes.
-  - Both devices use protocol 7 and remember each other’s certificates. The features
+  - Both devices use mutual TLS with pinned certificates. Android keeps its private key in
+    the Android Keystore. The PC stores the paired phone’s certificate fingerprint in
+    `sms-sync/phone.json`. Both devices use protocol 7. The features
     each side advertises determine which controls are available. See
     [the protocol plan](../docs/protocol-7-plan.md).
   - Pictures (MMS from the SMS inbox, and pictures from chat notifications such as RCS) are

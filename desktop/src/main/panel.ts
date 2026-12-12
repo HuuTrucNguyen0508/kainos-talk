@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain, type IpcMainEvent, type NativeImage } from 'electron';
+import { BrowserWindow, ipcMain, screen, type BaseWindow, type IpcMainEvent, type NativeImage } from 'electron';
 import { join } from 'node:path';
 import { PanelChannel, type PanelRow, type PanelState, type PanelTab } from '../shared/panel.ts';
 
@@ -9,7 +9,14 @@ export interface Action extends PanelRow {
 
 export type PanelContent = Omit<PanelState, 'tab' | 'rows'> & { rows: Action[] };
 
+const titles: Record<PanelTab, string> = {
+  commands: 'Kainos Talk — Commands',
+  phone: 'Kainos Talk — Phone',
+  'catch-up': 'Kainos Talk — Catch up',
+};
+
 export function createPanel(options: {
+  parent: BaseWindow;
   icon: NativeImage;
   background(): string;
   content(tab: PanelTab): PanelContent;
@@ -20,6 +27,7 @@ export function createPanel(options: {
 
   function update(reset = false): void {
     if (!panel || panel.isDestroyed()) return;
+    if (reset) panel.setTitle(titles[tab]);
     const { rows, ...header } = options.content(tab);
     const state: PanelState = { ...header, tab, rows: rows.map(({ run, stay, ...row }) => row) };
     const next = JSON.stringify(state);
@@ -56,8 +64,13 @@ export function createPanel(options: {
       update(true);
       return;
     }
+    const area = screen.getDisplayMatching(options.parent.getBounds()).workAreaSize;
     const opened = new BrowserWindow({
-      title: 'Kainos Talk', width: 530, height: 590, minWidth: 350, minHeight: 360,
+      parent: options.parent, title: titles[name],
+      width: Math.min(530, area.width), height: Math.min(590, area.height),
+      minWidth: 350, minHeight: 360,
+      // Hyprland still tiles a resizable child even with a dialog hint.
+      ...(process.platform === 'linux' && { type: 'dialog', resizable: false }),
       show: false, icon: options.icon, backgroundColor: options.background(),
       webPreferences: {
         preload: join(__dirname, 'preload-panel.cjs'),
@@ -66,9 +79,13 @@ export function createPanel(options: {
     });
     panel = opened;
     opened.setMenu(null);
+    opened.on('page-title-updated', (event) => event.preventDefault());
+    opened.on('blur', () => {
+      if (panel === opened && tab === 'commands' && !opened.isDestroyed()) opened.close();
+    });
     opened.webContents.on('will-navigate', (event) => event.preventDefault());
     opened.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    opened.once('ready-to-show', () => { if (!opened.isDestroyed()) opened.show(); });
+    opened.webContents.once('did-finish-load', () => { if (!opened.isDestroyed()) opened.show(); });
     opened.once('closed', () => { if (panel === opened) panel = undefined; });
     void opened.loadFile(join(__dirname, 'renderer', 'panel.html'));
   }

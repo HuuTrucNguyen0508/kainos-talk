@@ -31,7 +31,7 @@ main button:disabled { cursor: default; color: var(--ink-soft); }
 svg { flex: none; width: 22px; height: 22px; fill: none; color: var(--accent); stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 svg.brand { color: white; border-radius: 7px; padding: 3px; width: 26px; height: 26px; margin: -2px; }
 svg.brand.fill { fill: currentColor; stroke: none; }
-button:disabled svg { color: var(--ink-soft); }
+button:disabled svg, button:disabled b { color: var(--ink-soft); }
 main span { flex: 1; overflow-wrap: anywhere; font-weight: bold; }
 small { display: block; color: var(--ink-soft); font-size: 14px; font-weight: normal; margin-top: 2px; }
 b { color: var(--accent); font-size: 14px; }

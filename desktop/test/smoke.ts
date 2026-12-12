@@ -906,6 +906,12 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     };
     await page.locator('#phone').click();
     const controls = await panel();
+    const panelInfo = () => app.evaluate(({ BrowserWindow }) => {
+      const current = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('/renderer/panel.html'));
+      return { title: current?.getTitle(), child: !!current?.getParentWindow() };
+    });
+    const phonePanel = await panelInfo();
+    check(phonePanel.child && phonePanel.title === 'Kainos Talk — Phone', 'Phone has its own title and belongs to the main window');
     check(await controls.locator('h1').innerText() === 'Pixel 9', 'phone button opens the connected device');
     const sync = controls.locator('[data-id=clipboard]');
     check(await sync.getAttribute('aria-checked') === 'false', 'a new phone starts with clipboard sharing off');
@@ -926,6 +932,7 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     await commands.screenshot({ path: join(verify, 'commands.png') });
     await commands.keyboard.press('Enter');
     await commands.waitForSelector('[data-tab="catch-up"][aria-pressed=true]');
+    check((await panelInfo()).title === 'Kainos Talk — Catch up', 'the native window title follows the selected view');
     check(await commands.locator('main p').isVisible(), 'Enter skips disabled next unread and opens the empty Catch up list');
     await commands.locator('[data-tab=commands]').click();
     // Ozone headless has no system shortcut broker. Exercise registration through the switch.
@@ -1040,6 +1047,21 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     }
     await pickTheme(app, page, 'Match system');
 
+    const beforeMute = await raisedCount();
+    await inPage('streamroom', `new Notification('Before mute'); 1`);
+    await raisedAfter(beforeMute);
+    check((await trayItems()).includes('Catch up (1)'), 'Quiet holds an unmuted service');
+    await rightClickTab(app, page, 'streamroom');
+    await poll(() => menuItems(app), (items) => items.includes('Mute notifications'), 3000);
+    check(await clickMenuItem(app, 'Mute notifications') && (await trayItems()).includes('Catch up'), 'muting the service clears its held group');
+    const whileMuted = await raisedCount();
+    await inPage('streamroom', `new Notification('While muted'); 1`);
+    const suppressed = await raisedAfter(whileMuted);
+    check(suppressed?.muted === true && !suppressed.shown && (await trayItems()).includes('Catch up'), 'muted services stay out of Catch up');
+    await rightClickTab(app, page, 'streamroom');
+    await poll(() => menuItems(app), (items) => items.includes('Unmute notifications'), 3000);
+    check(await clickMenuItem(app, 'Unmute notifications'), 'the service can be unmuted during Quiet');
+
     // Quiet holds back a tab's notification, a text and a missed call...
     const busBefore = bus!.notifications.length;
     const held = await raisedCount();
@@ -1104,7 +1126,10 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
       && !(await trayTip()).includes('Quiet') && !(await trayItems()).includes('Turn off quiet')
       && saved().quiet === undefined, 'resume past the deadline clears quiet from the dock, tray, and saved state');
 
-    check(await clickTray('Catch up (3)'), 'tray lists the three held notifications');
+    const summaries = await poll(async () => bus!.notifications.slice(busBefore).filter((n) => n.summary === 'Notifications resumed'), (rows) => rows.length > 0, 5000);
+    check(summaries.length === 1 && summaries[0]?.body === 'Open Catch up to see what you missed.', 'Quiet ends with one summary without private details');
+    check((await trayItems()).includes('Catch up (3)'), 'tray lists the three held notifications');
+    bus!.serverCommand(`action ${summaries[0]!.id} default`);
     const catchUp = await panel();
     const summary = await catchUp.locator('main').innerText();
     check(/Dad/.test(summary) && /Missed calls/.test(summary) && /Streamroom/.test(summary) && !/Quiet text|shh/.test(summary), 'Catch up groups messages, missed calls and sites without bodies', summary);
@@ -1121,7 +1146,10 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     await remaining.locator('#search').fill('dad');
     check((await remaining.locator('main').innerText()).includes('Open conversation'), 'the palette finds a recent conversation by name');
     await remaining.keyboard.press('Escape');
-    await remaining.keyboard.down('Escape');
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('/renderer/panel.html'))?.emit('blur');
+    });
+    check(await poll(async () => remaining.isClosed(), Boolean, 3000), 'Commands closes when focus leaves the panel');
     await activateTab(page, 'streamroom');
 
     // Turn off quiet: the moon goes, and the saved quiet with it.
