@@ -28,7 +28,7 @@ test('every theme in the table has one token block, with the same tokens as the 
     assert.equal(names(theme.id), names('daylight'), theme.id);
     assert.deepEqual(block(`.theme-sample[data-scheme='${theme.id}']`), themeBlock(theme.id));
   }
-  assert.equal(themeBlock('carbon').size, 30);
+  assert.equal(themeBlock('carbon').size, 31);
 });
 
 test("each block's --surface and color-scheme match the table main paints with", () => {
@@ -144,6 +144,53 @@ test('every theme reaches 4.5:1 for text and 3:1 for controls and marks', () => 
     for (const [use, fg, bg] of text) assert.ok(ratio(fg, bg) >= 4.5, `${theme.name}: ${use} ${ratio(fg, bg).toFixed(2)}:1`);
     for (const [use, fg, bg] of marks) assert.ok(ratio(fg, bg) >= 3, `${theme.name}: ${use} ${ratio(fg, bg).toFixed(2)}:1`);
   }
+});
+
+const sheet = (name: string) => readFileSync(new URL(name, import.meta.url), 'utf8');
+/** Each `:root[data-theme='nacre'] <selector>` rule in a stylesheet, by its selector. */
+const nacreRules = (name: string) => new Map([...sheet(name).matchAll(/:root\[data-theme='nacre'\] ([^{,]+?)\s*\{([^}]*)\}/g)].map(([, selector, body]) => [selector!, body!]));
+/** A translucent white or ice wash over an opaque colour. */
+const over = (base: readonly number[], [r, g, b]: readonly number[], alpha: number) => base.map((v, i) => [r!, g!, b!][i]! * alpha + v * (1 - alpha));
+
+test("Nacre's own shapes paint from the colours this test measures", () => {
+  const dock = nacreRules('./styles.css');
+  assert.match(dock.get(".tab[aria-current='page']")!, /background: linear-gradient\(140deg, #c7f5ff, #9dbdf9\) #b4d9fb;[^}]*color: #10213d;/);
+  assert.match(dock.get(".tab[aria-current='page'] .state")!, /color: #2f4d6c;/);
+  assert.match(dock.get(".tab[aria-current='page'] .count")!, /box-shadow: 0 0 0 2px #10213d;/);
+  assert.match(dock.get('.tab:hover')!, /background: var\(--nacre-chip\);/);
+  assert.match(sheet('./styles.css'), /--nacre-chip: rgb\(157 220 255 \/ 0.11\);/);
+  const panel = nacreRules('./panel.css');
+  assert.match(panel.get('nav button[aria-pressed=true]')!, /border-color: rgb\(169 239 255 \/ 0.6\);\s*background: rgb\(157 220 255 \/ 0.11\);\s*color: var\(--ink\);/);
+  assert.match(panel.get('body')!, /linear-gradient\(172deg, #16304e, var\(--rail\) 38%, #0d203a\)/);
+  assert.match(sheet('./tokens.css'), /:root\[data-theme='nacre'\] \.primary \{[^}]*background: linear-gradient\(110deg, #f3ffff, #9fe7ff\) #c9f3ff;/);
+});
+
+test("Nacre's glass reaches 4.5:1 for text and 3:1 for marks where the tokens alone do not say", () => {
+  const props = themeBlock('nacre');
+  const token = (name: string) => rgb(props.get(`--${name}`)!);
+  const chip = over(token('rail'), rgb('#9ddcff'), 0.11);
+  const text: [string, number[], number[]][] = [
+    ['active tab name, light end', rgb('#10213d'), rgb('#c7f5ff')],
+    ['active tab name, dark end', rgb('#10213d'), rgb('#9dbdf9')],
+    ['active tab name on its solid ground', rgb('#10213d'), rgb('#b4d9fb')],
+    ['main button on its solid ground', token('accent-ink'), rgb('#c9f3ff')],
+    ['hovered tab name', token('ink'), chip],
+    ['unread count', token('unread-ink'), token('unread')],
+    ['main button, both ends', token('accent-ink'), rgb('#9fe7ff')],
+    ['main button, light end', token('accent-ink'), rgb('#f3ffff')],
+    ['panel tab on the picked chip', token('ink'), chip],
+    ['panel tab unpicked, top of the panel', token('ink-soft'), rgb('#16304e')],
+    ['panel text at the bottom of the panel', token('ink-soft'), rgb('#0d203a')],
+  ];
+  const marks: [string, number[], number[]][] = [
+    ['moon or failure on the active tab, dark end', rgb('#2f4d6c'), rgb('#9dbdf9')],
+    ['ink ring round a badge on the active tab', rgb('#10213d'), rgb('#9dbdf9')],
+    ['ice ring of the picked panel tab', over(token('rail'), rgb('#a9efff'), 0.6), token('rail')],
+    ['ice ring of the picked panel tab, top of the panel', over(rgb('#16304e'), rgb('#a9efff'), 0.6), rgb('#16304e')],
+    ['active tab against its island', rgb('#9dbdf9'), token('rail')],
+  ];
+  for (const [use, fg, bg] of text) assert.ok(ratio(fg, bg) >= 4.5, `Nacre: ${use} ${ratio(fg, bg).toFixed(2)}:1`);
+  for (const [use, fg, bg] of marks) assert.ok(ratio(fg, bg) >= 3, `Nacre: ${use} ${ratio(fg, bg).toFixed(2)}:1`);
 });
 
 /** The pilot lamps' colours, as docs/pilot-lamps/spec.md fixes them: the tile, then the lit colour for the dark themes. */

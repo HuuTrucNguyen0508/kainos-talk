@@ -5,6 +5,7 @@
  * pages until they paint (each theme's --surface), so nothing flashes in another colour.
  */
 export const THEMES = [
+  { id: 'nacre', name: 'Nacre', kind: 'dark', surface: '#0a1b33' },
   { id: 'switchboard', name: 'Switchboard', kind: 'dark', surface: '#0b1316' },
   { id: 'daylight', name: 'Daylight', kind: 'light', surface: '#ffffff' },
   { id: 'bakelite', name: 'Bakelite', kind: 'dark', surface: '#15100d' },
@@ -18,14 +19,17 @@ export type ThemeId = Theme['id'];
 /** What the user picked: a theme by name, or `system`, which follows the system's light or dark setting. */
 export type ThemeChoice = ThemeId | 'system';
 
+/** What a new install shows, and what a missing or unreadable saved choice falls back to: Nacre, the Kainos Rice desktop style. */
+export const DEFAULT_THEME = 'nacre' as const satisfies ThemeChoice;
+
 /** What `system` shows when the system is light or dark. */
 export const SYSTEM_THEME = { light: 'daylight', dark: 'bakelite' } as const satisfies Record<Theme['kind'], ThemeId>;
 
 const isThemeId = (raw: unknown): raw is ThemeId => THEMES.some((theme) => theme.id === raw);
 
-/** A saved or sent choice is untrusted: anything but a known theme id means `system`. */
+/** A saved or sent choice is untrusted: `system` or a known theme id stays, anything else is the default. */
 export function parseThemeChoice(raw: unknown): ThemeChoice {
-  return isThemeId(raw) ? raw : 'system';
+  return raw === 'system' || isThemeId(raw) ? raw : DEFAULT_THEME;
 }
 
 /** The theme a choice shows right now. */

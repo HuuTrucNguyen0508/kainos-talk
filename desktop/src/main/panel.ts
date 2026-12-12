@@ -1,9 +1,11 @@
 import { ipcMain, type BrowserWindow, type IpcMainEvent } from 'electron';
 import { toolWindow, type ToolOptions } from './tool-window.ts';
+import { panelFocus } from './panel-focus.ts';
 import { PanelChannel, type PanelRow, type PanelState, type PanelTab } from '../shared/panel.ts';
 
 export interface Action extends PanelRow {
-  run(): void;
+  /** A row that stays may return what it opened, such as a dialog: the panel stays open until it settles. */
+  run(): void | Promise<unknown>;
   readonly stay?: boolean;
 }
 
@@ -17,10 +19,13 @@ const titles: Record<PanelTab, string> = {
 
 export function createPanel(options: ToolOptions & {
   content(tab: PanelTab): PanelContent;
+  /** Keeps a hover from taking focus off the open panel, where the desktop moves focus with the pointer; returns the release. */
+  holdFocus?(): () => void;
 }) {
   let tab: PanelTab = 'commands';
   let panel: BrowserWindow | undefined;
   let previous = '';
+  const focus = panelFocus<PanelTab>();
 
   function update(reset = false): void {
     if (!panel || panel.isDestroyed()) return;
@@ -48,7 +53,8 @@ export function createPanel(options: ToolOptions & {
     const action = options.content(tab).rows.find((item) => item.id === id);
     if (!action || action.disabled) return update();
     if (!action.stay) panel?.close();
-    action.run();
+    const opened = action.run();
+    if (action.stay && opened && panel) focus.hold(panel, opened);
     update();
   });
 
@@ -61,12 +67,21 @@ export function createPanel(options: ToolOptions & {
       update(true);
       return;
     }
+    const release = options.holdFocus?.();
     const opened = toolWindow(options, 'panel', titles[name], 530, 590);
     panel = opened;
-    opened.on('blur', () => {
-      if (panel === opened && tab === 'commands' && !opened.isDestroyed()) opened.close();
+    // A click outside, or another window or app taking focus, dismisses it on every tab.
+    opened.on('blur', () => { if (panel === opened) focus.blurred(opened, tab); });
+    opened.once('closed', () => {
+      release?.();
+      if (panel === opened) panel = undefined;
     });
-    opened.once('closed', () => { if (panel === opened) panel = undefined; });
   }
-  return { show, update, close: () => panel?.close(), contents: () => panel?.webContents };
+
+  /** Shows `name`, from a button that opens the panel: unless the click on it is what just closed it. */
+  function toggle(name: PanelTab): void {
+    if (!panel && focus.justDismissed(name)) return;
+    show(name);
+  }
+  return { show, toggle, update, close: () => panel?.close(), contents: () => panel?.webContents };
 }

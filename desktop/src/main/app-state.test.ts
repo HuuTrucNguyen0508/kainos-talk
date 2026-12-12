@@ -70,7 +70,7 @@ test('a missing or broken file gives defaults', () => {
       activeServiceId: 'proton-mail',
       mutedServiceIds: [],
       dockAlwaysShown: false,
-      theme: 'system',
+      theme: 'nacre',
       serviceOrder: ids,
       hiddenServiceIds: [],
       hibernatedServiceIds: [],
@@ -107,7 +107,7 @@ test('drops unknown services and bad fields one by one', () => {
     activeServiceId: 'proton-mail',
     mutedServiceIds: ['discord'],
     dockAlwaysShown: false,
-    theme: 'system',
+    theme: 'nacre',
     serviceOrder: ids,
     hiddenServiceIds: [],
     hibernatedServiceIds: [],
@@ -149,24 +149,25 @@ test('a state file from before the websites stayed awake still loads, and drops 
 test('a state file from the side bar still loads bounds, active service and muting, and drops the side and auto-hide', () => {
   const bounds = { x: 40, y: 30, width: 1100, height: 700 };
   const state = parseAppState({ bounds, maximized: true, activeServiceId: 'whatsapp', mutedServiceIds: ['discord'], barSide: 'right', barAutoHide: true }, ids);
-  assert.deepEqual(state, { accounts: [], bounds, maximized: true, activeServiceId: 'whatsapp', mutedServiceIds: ['discord'], dockAlwaysShown: false, theme: 'system', serviceOrder: ids, hiddenServiceIds: [], hibernatedServiceIds: [], awayModes: {}, streamroom: DEFAULT_SERVERS, enabledServiceIds: ids, welcomed: true, sendClipboard: false, driveBackupFolders: [] });
+  assert.deepEqual(state, { accounts: [], bounds, maximized: true, activeServiceId: 'whatsapp', mutedServiceIds: ['discord'], dockAlwaysShown: false, theme: 'nacre', serviceOrder: ids, hiddenServiceIds: [], hibernatedServiceIds: [], awayModes: {}, streamroom: DEFAULT_SERVERS, enabledServiceIds: ids, welcomed: true, sendClipboard: false, driveBackupFolders: [] });
 });
 
 test('a state file from the aligned dock still loads bounds, active service and muting, drops the alignment and hides the dock', () => {
   const bounds = { x: 40, y: 30, width: 1100, height: 700 };
   const state = parseAppState({ bounds, maximized: false, activeServiceId: 'discord', mutedServiceIds: ['whatsapp'], dockAlign: 'end' }, ids);
-  assert.deepEqual(state, { accounts: [], bounds, maximized: false, activeServiceId: 'discord', mutedServiceIds: ['whatsapp'], dockAlwaysShown: false, theme: 'system', serviceOrder: ids, hiddenServiceIds: [], hibernatedServiceIds: [], awayModes: {}, streamroom: DEFAULT_SERVERS, enabledServiceIds: ids, welcomed: true, sendClipboard: false, driveBackupFolders: [] });
+  assert.deepEqual(state, { accounts: [], bounds, maximized: false, activeServiceId: 'discord', mutedServiceIds: ['whatsapp'], dockAlwaysShown: false, theme: 'nacre', serviceOrder: ids, hiddenServiceIds: [], hibernatedServiceIds: [], awayModes: {}, streamroom: DEFAULT_SERVERS, enabledServiceIds: ids, welcomed: true, sendClipboard: false, driveBackupFolders: [] });
 });
 
-test('a state file from before themes still loads everything else and matches the system', () => {
+test('a state file from before themes still loads everything else and shows Nacre', () => {
   const bounds = { x: 40, y: 30, width: 1100, height: 700 };
   const state = parseAppState({ bounds, maximized: false, activeServiceId: 'discord', mutedServiceIds: ['whatsapp'], dockAlwaysShown: true }, ids);
-  assert.deepEqual(state, { accounts: [], bounds, maximized: false, activeServiceId: 'discord', mutedServiceIds: ['whatsapp'], dockAlwaysShown: true, theme: 'system', serviceOrder: ids, hiddenServiceIds: [], hibernatedServiceIds: [], awayModes: {}, streamroom: DEFAULT_SERVERS, enabledServiceIds: ids, welcomed: true, sendClipboard: false, driveBackupFolders: [] });
+  assert.deepEqual(state, { accounts: [], bounds, maximized: false, activeServiceId: 'discord', mutedServiceIds: ['whatsapp'], dockAlwaysShown: true, theme: 'nacre', serviceOrder: ids, hiddenServiceIds: [], hibernatedServiceIds: [], awayModes: {}, streamroom: DEFAULT_SERVERS, enabledServiceIds: ids, welcomed: true, sendClipboard: false, driveBackupFolders: [] });
 });
 
-test('keeps each named theme, and anything else matches the system', () => {
-  for (const theme of ['switchboard', 'daylight', 'bakelite', 'carbon', 'aubergine']) assert.equal(parseAppState({ theme }, ids).theme, theme);
-  for (const theme of ['system', 'Carbon', 'dark', '', 3, null, { id: 'carbon' }]) assert.equal(parseAppState({ theme }, ids).theme, 'system');
+test('keeps each picked theme and Match system; anything else is Nacre', () => {
+  // A theme someone picked, Match system included, stays; a missing or unknown one is Nacre.
+  for (const theme of ['system', 'nacre', 'switchboard', 'daylight', 'bakelite', 'carbon', 'aubergine']) assert.equal(parseAppState({ theme }, ids).theme, theme);
+  for (const theme of [undefined, 'Carbon', 'dark', '', 3, null, { id: 'carbon' }]) assert.equal(parseAppState({ theme }, ids).theme, 'nacre');
 });
 
 test('a state file from before the dock could be rearranged still loads everything else, in registry order with nothing hidden', () => {

@@ -317,7 +317,7 @@ const submenuLabels = (app: ElectronApplication, label: string) =>
   }, label);
 
 /** The theme names in the dock's Theme menu, in order (shared/theme.ts). */
-const THEME_NAMES = ['Switchboard', 'Daylight', 'Bakelite', 'Carbon', 'Aubergine'] as const;
+const THEME_NAMES = ['Nacre', 'Switchboard', 'Daylight', 'Bakelite', 'Carbon', 'Aubergine'] as const;
 const themeId = (name: string) => name.toLowerCase();
 /** Picks a theme the way a user does: the Kainos mark's menu, then Theme. */
 async function pickTheme(app: ElectronApplication, page: Page, name: string): Promise<boolean> {
@@ -1174,6 +1174,11 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
       const current = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('/renderer/panel.html'));
       return { title: current?.getTitle(), child: !!current?.getParentWindow() };
     });
+    /** What a click outside does to the panel: the compositor takes focus from it. */
+    const blurPanel = () => app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('/renderer/panel.html'))?.emit('blur');
+    });
+    const panelOpen = () => app.windows().some((w) => w.url().endsWith('/renderer/panel.html') && !w.isClosed());
     const phonePanel = await panelInfo();
     check(phonePanel.child === (process.platform === 'linux') && phonePanel.title === 'Kainos Talk — Phone', 'Phone has its own title and floats as a child on Linux');
     check(await controls.locator('h1').innerText() === 'Pixel 9', 'phone button opens the connected device');
@@ -1184,12 +1189,27 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     check(!smsPhone.frames.some((f) => f.t === 'clip'), 'nothing reaches a newly paired phone before opt-in');
     await sync.click();
     await controls.waitForSelector('[data-id=clipboard][aria-checked=true]');
+    check(!controls.isClosed(), 'a row that stays (the clipboard switch) leaves the phone panel open');
     await controls.screenshot({ path: join(verify, 'phone-panel.png') });
     await app.evaluate(({ clipboard }) => clipboard.writeText('Shared by choice'));
     check((await smsPhone.next('clip', 5000)).text === 'Shared by choice', 'the clipboard switch enables new copies');
     await controls.keyboard.down('Escape');
     await poll(async () => controls.isClosed(), Boolean, 3000);
     check(controls.isClosed(), 'Escape closes the phone panel');
+    await page.locator('#phone').click();
+    const outside = await panel();
+    await blurPanel();
+    check(await poll(async () => outside.isClosed(), Boolean, 3000), 'Phone closes when focus leaves the panel');
+    // The click on the dock's phone button is what took focus: it closes the panel, not reopens it.
+    await page.locator('#phone').click();
+    await sleep(300);
+    check(!panelOpen(), 'clicking the phone button while its panel is open closes it');
+    await sleep(400);
+    await page.locator('#phone').click();
+    const again = await panel();
+    check(await again.locator('h1').innerText() === 'Pixel 9', '... and a later click opens it again');
+    await again.keyboard.down('Escape');
+    await poll(async () => again.isClosed(), Boolean, 3000);
     await sendKey(app, 'dock', ',', ['control']);
     const preferences = await poll(async () => app.windows().find((w) => w.url().endsWith('/renderer/settings.html')), Boolean, 5000);
     if (!preferences) throw Error('Settings did not open');
@@ -1250,6 +1270,30 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     await globalKeys.click();
     await commands.waitForSelector('[data-id=keys][aria-checked=false]');
     check(!(await bindings()).some(Boolean), 'disabling global shortcuts releases both actions');
+    // Keys another app holds: the row's dialog takes focus, and the panel stays open behind it.
+    await app.evaluate(({ globalShortcut, dialog }) => {
+      const g = globalThis as { keysDialog?: () => void; keysDialogShown?: boolean; registerKeys?: typeof globalShortcut.register; showMessageBox?: typeof dialog.showMessageBox };
+      g.registerKeys = globalShortcut.register;
+      g.showMessageBox = dialog.showMessageBox;
+      globalShortcut.register = () => false;
+      dialog.showMessageBox = (() => new Promise((resolve) => {
+        g.keysDialogShown = true;
+        g.keysDialog = () => resolve({ response: 0, checkboxChecked: false });
+      })) as typeof dialog.showMessageBox;
+    });
+    await globalKeys.click();
+    await poll(() => app.evaluate(() => !!(globalThis as { keysDialogShown?: boolean }).keysDialogShown), Boolean, 3000);
+    await blurPanel();
+    await sleep(300);
+    check(!commands.isClosed(), "the global shortcuts dialog does not close Commands when it takes focus");
+    await app.evaluate(({ globalShortcut, dialog }) => {
+      const g = globalThis as { keysDialog?: () => void; registerKeys?: typeof globalShortcut.register; showMessageBox?: typeof dialog.showMessageBox };
+      g.keysDialog!();
+      globalShortcut.register = g.registerKeys!;
+      dialog.showMessageBox = g.showMessageBox!;
+    });
+    await sleep(300);
+    check(!commands.isClosed() && await commands.locator('[data-id=keys][aria-checked=false]').count() === 1, '... and Commands is still there when the dialog closes, the switch left off');
     await commands.locator('#search').focus();
     await commands.keyboard.type('xyzzy');
     check(await commands.locator('main p').isVisible(), 'empty palette search explains how to recover');
@@ -1440,6 +1484,7 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     const remaining = await panel();
     await remaining.locator('[data-id=clear]').click();
     await remaining.waitForSelector('main p');
+    check(!remaining.isClosed(), 'Dismiss all (a row that stays) leaves Catch up open');
     check((await trayItems()).includes('Catch up'), 'dismissing held items clears the tray count');
     await remaining.locator('[data-tab=commands]').click();
     await remaining.locator('#search').fill('dad');
@@ -1449,6 +1494,10 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
       BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('/renderer/panel.html'))?.emit('blur');
     });
     check(await poll(async () => remaining.isClosed(), Boolean, 3000), 'Commands closes when focus leaves the panel');
+    check(await clickTray('Catch up'), 'the tray opens an empty Catch up');
+    const caughtUp = await panel();
+    await blurPanel();
+    check(await poll(async () => caughtUp.isClosed(), Boolean, 3000), 'Catch up closes when focus leaves the panel');
     await activateTab(page, 'streamroom');
 
     // Turn off quiet: the moon goes, and the saved quiet with it.
@@ -3621,7 +3670,7 @@ async function run(profile: string): Promise<void> {
       JSON.stringify(dockOptions),
     );
     const themeItems = await submenuLabels(app, 'Theme');
-    check(JSON.stringify(themeItems) === '["*Match system","Switchboard","Daylight","Bakelite","Carbon","Aubergine"]', 'Theme offers Match system (picked) and the five themes', JSON.stringify(themeItems));
+    check(JSON.stringify(themeItems) === '["*Match system","Nacre","Switchboard","Daylight","Bakelite","Carbon","Aubergine"]', 'Theme offers Match system (picked) and the six themes', JSON.stringify(themeItems));
     await clickMenuItem(app, 'Always show the dock');
     {
       const [w, h] = await contentSize(app);
@@ -3652,7 +3701,7 @@ async function run(profile: string): Promise<void> {
         const applied = await poll(() => themeAttributes(app, page), (t) => t === `dock ${id}, texts ${id}`, 3000);
         check(applied === `dock ${id}, texts ${id}`, `${name} applies to the dock and the Texts page without a restart`, applied);
         const paints = await background();
-        check(paints === { switchboard: '#0b1316', daylight: '#ffffff', bakelite: '#15100d', carbon: '#000000', aubergine: '#21152b' }[id], `... and the window behind the pages paints its page colour`, paints);
+        check(paints === { nacre: '#0a1b33', switchboard: '#0b1316', daylight: '#ffffff', bakelite: '#15100d', carbon: '#000000', aubergine: '#21152b' }[id], `... and the window behind the pages paints its page colour`, paints);
         await measureContrast(`${name}: the Texts page, phone not connected`, () => inService<Measured[]>(app, 'inbox', CONTRAST_WALK));
         await measureContrast(`${name}: the dock, phone not connected`, () => page.evaluate(CONTRAST_WALK) as Promise<Measured[]>);
       }

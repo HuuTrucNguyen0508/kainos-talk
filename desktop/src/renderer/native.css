@@ -16,7 +16,7 @@ body {
   overflow: hidden;
   background: var(--surface);
   color: var(--ink);
-  font: 400 15px/1.45 'Atkinson Hyperlegible', system-ui, sans-serif;
+  font: 400 15px/1.45 var(--face);
   -webkit-font-smoothing: antialiased;
 }
 :focus-visible {

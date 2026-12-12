@@ -19,7 +19,7 @@ body {
   overflow: hidden;
   background: none;
   color: var(--ink);
-  font: 400 15px/1.45 'Atkinson Hyperlegible', system-ui, sans-serif;
+  font: 400 15px/1.45 var(--face);
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }
@@ -607,4 +607,108 @@ body[data-lamps] .dock {
   @keyframes select-tile {
     from { transform: translateY(2px) scale(.93); }
   }
+}
+
+/* ---------- Nacre: the Kainos Rice desktop's liquid glass ---------- */
+
+/* Both islands are pills of deep navy glass under a lit rim, as nacre/index.html draws its
+   .glass panes: a faint sheen over --rail inside, a bright-to-clear gradient on the 1px edge.
+   The pages are not see-through (the dock floats over another page, with no blur to soften
+   it), so the glass is solid, as the desktop's own no-blur fallback is. Every gradient sits
+   on a solid colour, so the rendered contrast walk (test/smoke.ts) measures what is there. Tabs, tiles and the
+   mark are pills and circles concentric with the islands: 25px outside, 5px in, 20px, then 15px. */
+:root[data-theme='nacre'] {
+  --nacre-sheen: linear-gradient(125deg, rgb(217 250 255 / 0.15), transparent 37%, rgb(167 207 255 / 0.04) 71%, rgb(224 246 255 / 0.13));
+  --nacre-rim: linear-gradient(143deg, rgb(248 255 255 / 0.87), rgb(209 234 255 / 0.36) 17%, rgb(146 184 210 / 0.13) 42%, rgb(201 238 255 / 0.56) 64%, rgb(232 255 255 / 0.14) 75%, rgb(242 255 255 / 0.8));
+  --nacre-bevel: inset 1px 2px 4px rgb(213 250 255 / 0.21), inset -2px -3px 6px rgb(177 219 255 / 0.14);
+  --nacre-chip: rgb(157 220 255 / 0.11);
+}
+:root[data-theme='nacre'] .island {
+  border: 1px solid transparent;
+  border-radius: 25px;
+  background:
+    var(--nacre-sheen) padding-box,
+    linear-gradient(var(--rail), var(--rail)) padding-box,
+    var(--nacre-rim) border-box,
+    var(--rail);
+  box-shadow: var(--nacre-bevel), var(--shadow-island);
+}
+:root[data-theme='nacre'] body[data-frame='float'] .island {
+  box-shadow: var(--nacre-bevel), var(--shadow-float);
+}
+:root[data-theme='nacre'] .link:hover {
+  background:
+    var(--nacre-sheen) padding-box,
+    linear-gradient(var(--well), var(--well)) padding-box,
+    var(--nacre-rim) border-box,
+    var(--well);
+}
+:root[data-theme='nacre'] .services {
+  padding-left: 4px;
+}
+:root[data-theme='nacre'] .mark-button {
+  width: 40px;
+  border-radius: 20px;
+}
+/* The mark becomes Nacre's brand chip: an ice disc with the ink ring cut into it. */
+:root[data-theme='nacre'] .mark rect {
+  rx: 14px;
+}
+:root[data-theme='nacre'] .divider {
+  margin: 0 7px 0 6px;
+  background: rgb(217 235 255 / 0.32);
+}
+:root[data-theme='nacre'] .tabs {
+  gap: 3px;
+}
+:root[data-theme='nacre'] .tab {
+  padding-right: 15px;
+  border-radius: 20px;
+  font-weight: 500;
+  letter-spacing: 0.005em;
+}
+:root[data-theme='nacre'] .tab:hover {
+  background: var(--nacre-chip);
+}
+:root[data-theme='nacre'] .tile {
+  border-radius: 50%;
+}
+/* The active tab is Nacre's selected glass: ice into periwinkle, ink text, lit from above.
+   Measured in tokens.test.ts, as are the ink moon and the ringed badge on it. */
+:root[data-theme='nacre'] .tab[aria-current='page'] {
+  --behind: #b4d9fb;
+  background: linear-gradient(140deg, #c7f5ff, #9dbdf9) #b4d9fb;
+  box-shadow: inset 0 1px 1px rgb(255 255 255 / 0.6), 0 2px 6px rgb(0 21 43 / 0.35);
+  color: #10213d;
+  font-weight: 500;
+}
+:root[data-theme='nacre'] .tab[aria-current='page'] .state {
+  color: #2f4d6c;
+}
+:root[data-theme='nacre'] .tab[aria-current='page'] .count {
+  box-shadow: 0 0 0 2px #10213d;
+}
+:root[data-theme='nacre'] .dock[data-icons] .tab[aria-current='page']:not([data-status='loading'])::before {
+  background: #10213d;
+}
+:root[data-theme='nacre'] .tabs > li[data-dragged] .tab,
+:root[data-theme='nacre'] .tabs > .slot {
+  border-radius: 20px;
+}
+:root[data-theme='nacre'] .link {
+  padding: 0 18px 0 15px;
+  border-radius: 25px;
+}
+:root[data-theme='nacre'] .link b {
+  font-weight: 500;
+}
+:root[data-theme='nacre'] .notice .tile {
+  border-radius: 50%;
+}
+:root[data-theme='nacre'] .notice h1 {
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+:root[data-theme='nacre'] .facts {
+  border-radius: 13px;
 }

@@ -5,7 +5,7 @@ import { parseSettingsChange } from './settings.ts';
 test('settings accepts explicit choices, including turning Quiet and switches off', () => {
   for (const change of [
     { kind: 'quiet', value: 0 }, { kind: 'quiet', value: 'manual' }, { kind: 'quiet', value: 30 },
-    { kind: 'clipboard', value: false }, { kind: 'theme', value: 'system' }, { kind: 'theme', value: 'aubergine' },
+    { kind: 'clipboard', value: false }, { kind: 'theme', value: 'system' }, { kind: 'theme', value: 'aubergine' }, { kind: 'theme', value: 'nacre' },
     { kind: 'mute', id: 'discord', value: true }, { kind: 'reducedMotion', value: true },
   ]) assert.deepEqual(parseSettingsChange(change), change);
 });

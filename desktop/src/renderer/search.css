@@ -6,7 +6,7 @@ body {
   height: 100vh;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
-  font: 16px/1.35 'Atkinson Hyperlegible', sans-serif;
+  font: 16px/1.35 var(--face);
   color: var(--ink);
   background: var(--rail);
 }
@@ -90,4 +90,16 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4p
   input { font-size: 16px; }
   footer { font-size: 13px; }
   header { padding: 12px; }
+}
+
+/* Nacre: the search field is the desktop launcher's field, a deep ink pill-cornered well. */
+:root[data-theme='nacre'] body {
+  background: linear-gradient(172deg, #16304e, var(--rail) 38%, #0d203a);
+}
+:root[data-theme='nacre'] label {
+  border-radius: 13px;
+  background: var(--strip);
+}
+:root[data-theme='nacre'] h2 {
+  font-weight: 500;
 }

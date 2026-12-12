@@ -30,7 +30,7 @@ import { askServerAddress, type ServerDialogMode } from './server-dialog.ts';
 import { createPhoneFiles } from './phone-files.ts';
 import { createCallPopup } from './call-popup.ts';
 import { callTab } from './call-tab.ts';
-import { connectHyprland, watchHyprland } from './hyprland.ts';
+import { connectHyprland, holdHoverFocus, watchHyprland } from './hyprland.ts';
 import { createNativeWindow, type NativeWindow } from './native-window.ts';
 import { NativeChannel, type NativeAppView } from '../shared/native-app.ts';
 
@@ -404,6 +404,8 @@ async function start(): Promise<void> {
     parent: win,
     icon: icons.plain,
     background: themeBackground,
+    // Hyprland focuses the window under the pointer: moving off the panel would otherwise dismiss it.
+    holdFocus: () => hyprland ? holdHoverFocus(hyprland, process.pid, win.getTitle()) : () => {},
     content: (tab) => panelContent(tab, {
       apps: state.serviceOrder.filter(isOn).map((id) => {
         const runtime = runtimeById(id)!;
@@ -1186,13 +1188,15 @@ async function start(): Promise<void> {
     else showWindow();
   }
 
-  function setGlobalKeys(enable: boolean): void {
-    if (wayland) return;
+  /** Returns the dialog it opened, if the keys could not be had. */
+  function setGlobalKeys(enable: boolean): Promise<unknown> | undefined {
+    if (wayland) return undefined;
+    let shown: Promise<unknown> | undefined;
     if (!enable) {
       for (const key of Object.values(GLOBAL_KEYS)) globalShortcut.unregister(key);
     } else if (!registerKeys(globalShortcut, () => panel.show('commands'), openNext)) {
       enable = false;
-      void dialog.showMessageBox({
+      shown = dialog.showMessageBox({
         type: 'info', message: 'Global shortcuts unavailable',
         detail: 'Your desktop may reserve these keys. Bind kainos-talk --commands and kainos-talk --next-unread in your desktop settings instead.',
       });
@@ -1200,6 +1204,7 @@ async function start(): Promise<void> {
     updateState({ globalKeys: enable }, 0);
     panel.update();
     settings.update();
+    return shown;
   }
 
   function toggleClipboard(): void {
@@ -1973,7 +1978,7 @@ async function start(): Promise<void> {
   });
   ipcMain.on(Channel.openPhone, (event) => {
     if (!fromDock(event) || !isOn('inbox')) return;
-    if (sms?.state().phone) panel.show('phone');
+    if (sms?.state().phone) panel.toggle('phone');
     else activate('inbox');
   });
   ipcMain.on(Channel.openPhoneMenu, (event, at: unknown) => {

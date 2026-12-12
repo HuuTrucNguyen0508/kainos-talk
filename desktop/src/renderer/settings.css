@@ -8,7 +8,7 @@ body {
   height: 100vh;
   background: var(--surface);
   color: var(--ink);
-  font: 16px/1.35 'Atkinson Hyperlegible', sans-serif;
+  font: 16px/1.35 var(--face);
 }
 aside { display: flex; flex-direction: column; padding: 26px 14px 18px; background: var(--rail); }
 h1 { font-size: 24px; margin: 0 12px 19px; }
@@ -101,4 +101,26 @@ code { display: block; padding: 3px 0; font-size: 14px; user-select: all; }
   @keyframes open-section {
     from { opacity: .5; transform: translateX(6px); }
   }
+}
+
+/* Nacre: headings set light and large as the desktop sets them; the picked section is a glass
+   chip with an ice ring, as the panel's picked tab is. */
+:root[data-theme='nacre'] aside {
+  background: linear-gradient(172deg, #16304e, var(--rail) 45%);
+}
+:root[data-theme='nacre'] h1,
+:root[data-theme='nacre'] h2 {
+  font-weight: 500;
+  letter-spacing: -0.015em;
+}
+:root[data-theme='nacre'] button,
+:root[data-theme='nacre'] .row span {
+  font-weight: 500;
+}
+:root[data-theme='nacre'] nav [aria-selected=true] {
+  box-shadow: inset 0 0 0 1px rgb(169 239 255 / 0.6);
+  font-weight: 500;
+}
+:root[data-theme='nacre'] .theme-sample {
+  border-radius: 13px;
 }

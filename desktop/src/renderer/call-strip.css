@@ -16,7 +16,7 @@ body {
 }
 body {
   background: var(--strip);
-  font: 400 14px/1 'Atkinson Hyperlegible', system-ui, sans-serif;
+  font: 400 14px/1 var(--face);
   -webkit-font-smoothing: antialiased;
 }
 button {

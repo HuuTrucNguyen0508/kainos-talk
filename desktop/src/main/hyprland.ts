@@ -88,6 +88,33 @@ export function connectHyprland(): Hyprland | undefined {
   return { ask, dispatch, onEvents };
 }
 
+/** Sets a window property, as `hl.dsp.window.set_prop` takes it, on the window at `address`. */
+const setProp = (address: string, prop: string, value: string) =>
+  `hl.dsp.window.set_prop({ prop = "${prop}", value = "${value}", window = "address:${address}" })`;
+
+/**
+ * Keeps the pointer from taking focus to the main window (process `pid`, titled `title`) until the
+ * returned release runs. With follow_mouse, Hyprland otherwise focuses whatever window the pointer
+ * moves onto, so a panel over the main window would lose focus to a mere hover. A click still
+ * focuses it. Release gives the window back to the user's own rules.
+ */
+export function holdHoverFocus(hyprland: Hyprland, pid: number, title: string): () => void {
+  const held = (async () => {
+    const clients = await hyprland.ask('j/clients');
+    const address = Array.isArray(clients) ? mainWindow(clients, pid, title, undefined)?.address : undefined;
+    if (typeof address !== 'string' || !/^0x[0-9a-f]+$/i.test(address)) return undefined;
+    return (await hyprland.dispatch(setProp(address, 'no_follow_mouse', '1'))) ? address : undefined;
+  })();
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    void held.then((address) => {
+      if (address) void hyprland.dispatch(setProp(address, 'no_follow_mouse', 'unset'));
+    });
+  };
+}
+
 /** Hyprland events after which a window may have come on screen or left it. */
 const SHOWING_EVENTS = new Set(['workspace', 'workspacev2', 'activespecial', 'activespecialv2', 'movewindow', 'movewindowv2', 'openwindow', 'moveworkspace', 'moveworkspacev2']);
 

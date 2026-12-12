@@ -4,7 +4,7 @@ import { parseAccounts, type Account } from '../shared/accounts.ts';
 import { normalizeHidden, normalizeOrder, visibleServices } from '../shared/dock-order.ts';
 import { DEFAULT_SERVERS, parseServers, type StreamroomServers } from '../shared/streamroom.ts';
 import { isAwayMode, type AwayMode } from '../shared/services.ts';
-import { parseThemeChoice, type ThemeChoice } from '../shared/theme.ts';
+import { DEFAULT_THEME, parseThemeChoice, type ThemeChoice } from '../shared/theme.ts';
 import { parseFolders, parseOutcome, type BackupOutcome } from './drive-backup.ts';
 import { parseUserQuiet, type UserQuiet } from './quiet.ts';
 
@@ -86,7 +86,7 @@ export function defaultState(serviceIds: readonly string[], rules: StateRules = 
     activeServiceId,
     mutedServiceIds: [],
     dockAlwaysShown: false,
-    theme: 'system',
+    theme: DEFAULT_THEME,
     serviceOrder: [...serviceIds],
     hiddenServiceIds: [],
     hibernatedServiceIds: normalizeHibernated(rules.startHibernated, serviceIds, rules, activeServiceId),

@@ -24,7 +24,8 @@ export interface Controls {
   changePhone(): void;
   forgetPhone(): void;
   toggleClipboard(): void;
-  toggleKeys(): void;
+  /** May open a dialog saying the keys are taken; the panel stays open behind it. */
+  toggleKeys(): Promise<unknown> | undefined;
   toggleQuiet(): void;
   refresh(): void;
 }
