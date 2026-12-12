@@ -1214,3 +1214,10 @@ mark.match {
   box-shadow: var(--shadow-float);
   z-index: 3;
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .bubble[data-arrived], .mms[open] { animation: arrive 165ms cubic-bezier(.15,.8,.25,1); }
+  @keyframes arrive {
+    from { transform: translateY(6px); opacity: .6; }
+  }
+}

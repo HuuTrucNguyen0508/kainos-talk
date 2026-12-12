@@ -78,6 +78,21 @@ class PictureSenderTest {
         }
     }
 
+    @Test fun carrierLimitIncludesTheCaptionAndCanRequireResizing() {
+        val frame = request()
+        val out = ByteArrayOutputStream()
+        val image = Bitmap.createBitmap(1500, 900, Bitmap.Config.ARGB_8888)
+        image.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        val jpeg = out.toByteArray()
+        val original = MmsPdu.encode(frame.id, frame.to, jpeg, frame.caption)
+        assertArrayEquals(original, fitMms(frame, jpeg, 0))
+        assertArrayEquals(original, fitMms(frame, jpeg, original.size))
+        val smaller = requireNotNull(fitMms(frame, jpeg, original.size / 2))
+        assertTrue(smaller.size <= original.size / 2)
+        assertTrue(smaller.takeLast(frame.caption.toByteArray().size).toByteArray().contentEquals(frame.caption.toByteArray()))
+        assertNull(fitMms(frame, jpeg, 100))
+    }
+
     @Test fun successRequiresTheCallbackAndTheTemporaryPduIsRemoved() = runBlocking {
         val frame = request()
         val sender = PictureSender(context, sms, 1000)

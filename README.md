@@ -8,6 +8,9 @@ One app for Proton Mail, Discord, WhatsApp, Messenger and Streamroom, with your 
 
 ## Everyday controls
 
+- **Ctrl+,** opens [Settings](desktop/README.md#settings-accounts-and-search). Choose a theme, reduce motion, adjust phone sharing or manage [separate accounts](docs/accounts.md) for Gmail, Proton Mail, Discord, WhatsApp and Messenger.
+- **Ctrl+Shift+F** [searches synced texts and loaded web pages](docs/unified-search.md). Open a result to jump to the message or the right account.
+- **Add a picture** in Texts lets you [preview and send one MMS](docs/picture-messaging.md) through a compatible paired phone. Check the recipient and select **Send MMS**. Your carrier may charge for it.
 - **Ctrl+Shift+P** opens Commands. Type an app name, a recent conversation or an action such as “send files”. Use the arrow keys and Enter to open it.
 - **Catch up** in the dock menu or tray lists notifications held during Quiet. Opening a group takes you to the app, text thread or call history. Dismiss all clears the list without marking messages read.
 - **Phone** on the dock opens the paired phone’s controls. Send files, browse shared folders, ring the phone or switch on automatic clipboard sharing. Each new pairing starts with sharing off.

@@ -187,7 +187,7 @@ export interface SmsApi {
   connectCallAudio(): void;
   /** Copies a verification code (4 to 8 digits); main writes the clipboard, since a local page may not. */
   copyCode(code: string): void;
-  onOpenKey(listener: (key: string) => void): void;
+  onOpenKey(listener: (key: string, messageId?: string) => void): void;
   onOpenCalls(listener: () => void): void;
   onOpenNewText(listener: (number: string) => void): void;
   onOpenDial(listener: (number: string) => void): void;

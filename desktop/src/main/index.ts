@@ -43,6 +43,7 @@ import { CatchUp, type Destination } from './catch-up.ts';
 import { createSearch } from './search.ts';
 import { createSettings } from './settings.ts';
 import { SettingsChannel } from '../shared/settings.ts';
+import { registerPictureIpc } from './picture-ipc.ts';
 import { createPanel } from './panel.ts';
 import { panelContent } from './panel-content.ts';
 import { GLOBAL_KEYS, registerKeys, launchAction, shortcutFor } from './shortcuts.ts';
@@ -2025,6 +2026,7 @@ async function start(): Promise<void> {
     const contents = smsView();
     return contents !== undefined && event.sender === contents;
   };
+  registerPictureIpc(fromSms, () => sms);
   // The page behind a desktop app's window asks about its own app only.
   const nativeOf = (event: IpcMainEvent | Electron.IpcMainInvokeEvent) => [...natives.keys()].find((id) => nativePage(id) === event.sender);
   ipcMain.handle(NativeChannel.getView, (event) => {

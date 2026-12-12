@@ -319,6 +319,9 @@ kainos-talk --open discord
     [the protocol plan](../docs/protocol-7-plan.md).
   - Pictures (MMS from the SMS inbox, and pictures from chat notifications such as RCS) are
     fetched one at a time when the thread shows them (`getImage`) and cached in memory.
+    To [send a picture](../docs/picture-messaging.md), paste or drop it in the composer or
+    choose **Add a picture**. Review the recipient and caption, then choose **Send MMS**.
+    If the phone never confirms the send, check it before trying again.
   - Texts are held in memory only. On each connection the PC's welcome lists a hash of every
     conversation it still holds, and the phone sends only the conversations that changed or
     are missing.

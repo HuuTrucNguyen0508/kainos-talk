@@ -20,7 +20,7 @@ const api: SmsApi = {
   dial: (to) => ipcRenderer.send(SmsChannel.dial, to),
   findContacts: (query) => ipcRenderer.invoke(SmsChannel.findContacts, query),
   copyCode: (code) => ipcRenderer.send(SmsChannel.copyCode, code),
-  onOpenKey: (listener) => ipcRenderer.on(SmsChannel.openKey, (_event, key: string) => listener(key)),
+  onOpenKey: (listener) => ipcRenderer.on(SmsChannel.openKey, (_event, key: string, messageId?: string) => listener(key, messageId)),
   onOpenCalls: (listener) => ipcRenderer.on(SmsChannel.openCalls, () => listener()),
   onOpenNewText: (listener) => ipcRenderer.on(SmsChannel.openNewText, (_event, number: string) => listener(number)),
   onOpenDial: (listener) => ipcRenderer.on(SmsChannel.openDial, (_event, number: string) => listener(number)),

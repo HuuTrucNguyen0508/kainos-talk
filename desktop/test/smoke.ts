@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { callEntry, connectPaired, conversation, liveCall, startPairing, type FakeNode, type FakePhoneLink } from './fake-phone.ts';
+import { callEntry, PHONE_CAPS, connectPaired, conversation, liveCall, startPairing, type FakeNode, type FakePhoneLink } from './fake-phone.ts';
 import { markPng } from '../src/main/app-icon.ts';
 import { Channel } from '../src/shared/ipc.ts';
 import { VENCORD_BUILD } from '../src/shared/vencord.ts';
@@ -1075,7 +1075,7 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     await inPage('inbox', `document.querySelector('.primary').click(); 1`, true);
     pairing.confirm();
     const { deviceId } = await pairing.paired();
-    smsPhone = await connectPaired(syncPort, deviceId);
+    smsPhone = await connectPaired(syncPort, deviceId, undefined, [...PHONE_CAPS, 'sendPicture']);
     await poll(() => page.locator('#phone').innerText(), (t) => /Pixel 9/.test(t), 5000);
 
     const panel = async () => {
@@ -1387,6 +1387,51 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     check(shareHeld.quiet === true && !shareHeld.shown, '... so a notification during the share is not shown', JSON.stringify(shareHeld));
     await inPage('streamroom', `window.__share.getTracks().forEach((t) => t.stop()); 1`);
     check((await poll(() => quietSaid(page), (q) => q === null, 6000)) === null && !(await moonShown(page)), 'the share ending turns the automatic quiet off');
+
+    // Follow a real search hit to its exact bubble, then send through the fake phone only.
+    const pictureTo = '+12025550144';
+    const key = 'sms|t:421';
+    smsPhone.send({ t: 'conversation', conversation: { ...conversation(key, 'Sam', [
+      { id: 'm1', text: 'Do you have the train ticket?', timeMs: Date.now() - 3000 },
+      { id: 'm2', text: 'I can take a look.', timeMs: Date.now(), outgoing: true },
+    ], 0), pictureTo } });
+    await inPage('streamroom', 'document.body.append("Train ticket")');
+    await clickTray('Search across apps…');
+    const lookup = await poll(async () => app.windows().find((w) => w.url().endsWith('/renderer/search.html')), Boolean, 5000);
+    if (!lookup) throw Error('Search did not open');
+    lookup.setDefaultTimeout(6000);
+    await lookup.locator('input').fill('train ticket');
+    await lookup.getByText('2 results').waitFor();
+    await lookup.screenshot({ path: join(verify, 'search-combined.png') });
+    check(await lookup.locator('button').count() === 2, 'one local search finds both a text message and a loaded page');
+    await lookup.locator('button').filter({ hasText: 'Sam' }).click();
+    const found = await poll(() => inPage<string>('inbox', "document.querySelector('.bubble[data-found]')?.dataset.messageId"), (id) => id === 'm1', 4000);
+    check(found === 'm1' && await activeTab(page) === 'inbox', 'a search result opens the matching bubble even when a newer text follows it');
+    await inPage('inbox', `(async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 800; canvas.height = 440;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#174247'; ctx.fillRect(0, 0, 800, 440);
+      ctx.fillStyle = '#ffcb75'; ctx.fillRect(0, 0, 800, 14);
+      ctx.font = 'bold 28px sans-serif'; ctx.fillText('TRAIN  614     /     SAT  12 DEC', 52, 94);
+      ctx.fillStyle = '#fff9e8'; ctx.font = 'bold 66px sans-serif'; ctx.fillText('Paris  →  Lyon', 48, 205);
+      ctx.fillRect(52, 264, 696, 2); ctx.font = '38px sans-serif'; ctx.fillText('09:30    ·    Coach  5    ·    Seat  28', 52, 358);
+      const data = new DataTransfer();
+      data.items.add(new File([await new Promise(resolve => canvas.toBlob(resolve))], 'ticket.png', {type:'image/png'}));
+      document.querySelector('.composer textarea').dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
+      return true;
+    })()`);
+    const ready = await poll(() => inPage<boolean>('inbox', "!!document.querySelector('.mms footer button:last-child:enabled')"), Boolean, 5000);
+    check(ready && !smsPhone.frames.some((f) => f.t === 'sendPicture'), 'pasting a picture prepares a preview and sends nothing');
+    await inPage('inbox', 'document.querySelector(".mms textarea").value = "See you on Saturday!"');
+    await screenshot(app, 'picture-confirmation', { x: 0, y: 0, width: 1280, height: 820, scale: 1 });
+    await inPage('inbox', 'document.querySelector(".mms footer button:last-child").click()');
+    const outgoing = await smsPhone.next('sendPicture', 5000);
+    check(outgoing.key === key && outgoing.to === pictureTo && outgoing.caption === 'See you on Saturday!' && outgoing.jpeg.startsWith('/9j/'),
+      'the fake phone gets a JPEG, caption and the confirmed number in one MMS request');
+    smsPhone.send({ t: 'pictureResult', id: outgoing.id, status: 'sent', error: null });
+    const notice = await poll(() => inPage<string>('inbox', "document.querySelector('.mms-notice')?.innerText ?? ''"), (text) => text.includes(pictureTo), 4000);
+    check(notice.includes(pictureTo) && !smsPhone.frames.some((f) => f.t === 'send' || f.t === 'fileOffer'), 'the phone confirms the MMS without a separate SMS or file transfer');
 
     // Until I turn it off lasts across a restart.
     await clickTray('Quiet until I turn it off');

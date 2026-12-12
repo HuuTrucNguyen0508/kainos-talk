@@ -9,7 +9,9 @@ Your carrier must support MMS and may require mobile data or charge for the mess
 4. Select **Send MMS** or **Remove picture**. Your SMS draft stays in its own box.
 
 The desktop accepts one JPEG, PNG, or WebP up to 20 MiB. It converts the picture
-to a JPEG up to 1,600 pixels per side and 270,000 bytes. Carriers can impose smaller limits.
+to a JPEG up to 1,600 pixels per side and 270,000 bytes. When the SIM reports a smaller
+MMS size limit, the phone resizes the picture to fit the complete message. If the picture
+and caption still exceed that limit, the phone stops before submitting the message.
 
 **Sent** means Android reported a successful send. Delivery to the recipient is unconfirmed.
 If the link drops or the phone does not answer, check the phone before sending again.

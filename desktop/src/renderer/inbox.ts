@@ -1160,6 +1160,13 @@ function renderThread(s: SmsState, middle: HTMLElement): void {
   const composer = composerFor(s, conversation, textarea);
   const previousScroll = sameThread ? middle.querySelector('.bubbles') : null;
   const atBottom = !previousScroll || previousScroll.scrollHeight - previousScroll.scrollTop - previousScroll.clientHeight < 40;
+  if (previousScroll && atBottom && !pendingJump) {
+    const last = previousScroll.querySelector<HTMLElement>('.bubble:last-of-type')?.dataset.messageId;
+    const newest = bubbles.querySelector<HTMLElement>('.bubble:last-of-type');
+    if (last && newest && newest.dataset.messageId !== last && conversation.messages.at(-2)?.id === last) {
+      newest.dataset.arrived = '';
+    }
+  }
   const thread = el('div', 'thread');
   thread.append(head, bubbles, composer);
   middle.replaceChildren(thread);
@@ -1348,7 +1355,7 @@ api.onShown((now) => {
 });
 api.onState(render);
 // A desktop notification was clicked: show that conversation, in its list.
-api.onOpenKey((key) => open(key));
+api.onOpenKey((key, messageId) => open(key, false, messageId));
 // A missed-call notification was clicked: show the Calls list.
 api.onOpenCalls(() => {
   tab = 'calls';

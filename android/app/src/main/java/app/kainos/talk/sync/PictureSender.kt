@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.telephony.SmsManager
@@ -15,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.util.Base64
@@ -57,10 +59,17 @@ internal class PictureSender(
                 return PictureResult.Failed("The conversation no longer has this one number.")
             }
             val jpeg = decodePicture(frame.jpeg) ?: return PictureResult.Failed("Invalid or oversized JPEG.")
-            val bytes = MmsPdu.encode(frame.id, frame.to, jpeg, frame.caption)
+            val subscription = SubscriptionManager.getDefaultSmsSubscriptionId()
+            if (!SubscriptionManager.isValidSubscriptionId(subscription)) {
+                return PictureResult.Failed("Choose a default SMS SIM on the phone.")
+            }
+            val manager = context.getSystemService(SmsManager::class.java).createForSubscriptionId(subscription)
+            val limit = manager.carrierConfigValues.getInt(SmsManager.MMS_CONFIG_MAX_MESSAGE_SIZE)
+            val bytes = fitMms(frame, jpeg, limit)
+                ?: return PictureResult.Failed("Picture too large for this carrier. Try a smaller picture or a shorter caption.")
             recent.add(frame.id)
             if (recent.size > 64) recent.remove(recent.first())
-            return sendPdu(bytes)
+            return sendPdu(manager, bytes)
         } catch (e: CancellationException) {
             throw e
         } catch (_: SecurityException) {
@@ -92,7 +101,7 @@ internal class PictureSender(
         return bytes
     }
 
-    private suspend fun sendPdu(bytes: ByteArray): PictureResult {
+    private suspend fun sendPdu(manager: SmsManager, bytes: ByteArray): PictureResult {
         val folder = File(context.cacheDir, "outgoing-mms")
         folder.mkdirs()
         val file = File.createTempFile("send-", ".pdu", folder)
@@ -100,7 +109,7 @@ internal class PictureSender(
             file.writeBytes(bytes)
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.mms", file)
             try {
-                return awaitResult(uri)
+                return awaitResult(manager, uri)
             } finally {
                 context.revokeUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
@@ -109,7 +118,7 @@ internal class PictureSender(
         }
     }
 
-    private suspend fun awaitResult(uri: Uri): PictureResult {
+    private suspend fun awaitResult(manager: SmsManager, uri: Uri): PictureResult {
         val result = CompletableDeferred<Int>()
         val action = "${context.packageName}.MMS_SENT.${UUID.randomUUID()}"
         val receiver = object : BroadcastReceiver() {
@@ -124,11 +133,6 @@ internal class PictureSender(
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT,
             )
             try {
-                val subscription = SubscriptionManager.getDefaultSmsSubscriptionId()
-                if (!SubscriptionManager.isValidSubscriptionId(subscription)) {
-                    return PictureResult.Failed("Choose a default SMS SIM on the phone.")
-                }
-                val manager = context.getSystemService(SmsManager::class.java).createForSubscriptionId(subscription)
                 // Android's MMS broker grants the phone/carrier service read access to this URI.
                 manager.sendMultimediaMessage(context, uri, null, null, callback)
                 val code = withTimeoutOrNull(timeoutMs) { result.await() } ?: return PictureResult.Unknown
@@ -152,5 +156,33 @@ internal class PictureSender(
         SmsManager.MMS_ERROR_HTTP_FAILURE, SmsManager.MMS_ERROR_UNABLE_CONNECT_MMS ->
             PictureResult.Failed("The phone could not reach the MMS service.")
         else -> PictureResult.Failed("Android reported MMS error $code.")
+    }
+}
+
+/** The carrier limit covers the entire request, including the UTF-8 caption and headers. */
+internal fun fitMms(frame: PcFrame.SendPicture, jpeg: ByteArray, limit: Int): ByteArray? {
+    fun encode(image: ByteArray) = MmsPdu.encode(frame.id, frame.to, image, frame.caption)
+    val original = encode(jpeg)
+    if (limit <= 0 || original.size <= limit) return original
+    val image = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return null
+    try {
+        for (longest in listOf(1200, 900, 640, 480, 320)) {
+            val scale = minOf(1.0, longest.toDouble() / maxOf(image.width, image.height))
+            val bitmap = Bitmap.createScaledBitmap(
+                image, maxOf(1, (image.width * scale).toInt()), maxOf(1, (image.height * scale).toInt()), true,
+            )
+            try {
+                val out = ByteArrayOutputStream()
+                if (bitmap.compress(Bitmap.CompressFormat.JPEG, 70, out)) {
+                    val pdu = encode(out.toByteArray())
+                    if (pdu.size <= limit) return pdu
+                }
+            } finally {
+                if (bitmap !== image) bitmap.recycle()
+            }
+        }
+        return null
+    } finally {
+        image.recycle()
     }
 }
