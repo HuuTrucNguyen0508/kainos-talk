@@ -759,11 +759,17 @@ async function withAccountsProfile(): Promise<void> {
     const results = await lookup.locator('main button').allInnerTexts();
     check(results.length === 2 && results.some((label) => /Proton Mail 2.*2 matches/s.test(label)) &&
       results.some((label) => /Proton Mail.*1 match/s.test(label)), 'Search returns separate rendered counts for both accounts', results.join(' '));
+    const secondRow = lookup.locator('main button').filter({ hasText: 'Proton Mail 2' });
+    check(await secondRow.locator('.tile').getAttribute('data-account') === '2', 'Search uses the same numbered tile as the dock');
     await lookup.screenshot({ path: join(verify, 'search-accounts.png') });
+    await secondRow.focus();
+    await secondRow.evaluate((row) => Reflect.set(window, 'oldResult', row));
     check(scroll > 5000 && await run(other, 'window.scrollY') === scroll, 'counting matches leaves a background chat at its previous position');
     await run(other, 'history.pushState(null, "", "#third"); document.body.prepend("Shared agenda "); true');
     await lookup.getByText('3 matches').waitFor({ timeout: 5000 });
     check(await lookup.locator('input').inputValue() === 'Shared agenda', 'a same-document navigation refreshes counts and keeps the query');
+    check(await secondRow.evaluate((row) => document.activeElement === row), 'keyboard selection survives an account page refresh');
+    await lookup.evaluate(() => Reflect.get(window, 'oldResult').click());
     await run(mail, 'location.reload(); true');
     await lookup.getByText('1 result', { exact: true }).waitFor({ timeout: 6000 });
     check(!lookup.isClosed() && await lookup.locator('input').inputValue() === 'Shared agenda', 'another account can reload while Search stays open');
@@ -772,6 +778,23 @@ async function withAccountsProfile(): Promise<void> {
     await run(other, 'history.pushState(null, "", "#fourth"); document.body.prepend("Shared agenda "); true');
     await currentRow.evaluate((button) => (button as HTMLButtonElement).click());
     check(await poll(() => activeTab(dock), (id) => id === other, 5000) === other, 'a visible result opens its original account during a background refresh');
+    await action(mail).click();
+    await sendKey(app, 'dock', 'F', ['control', 'shift']);
+    const refreshing = await page('search');
+    await refreshing.locator('input').fill('Shared agenda');
+    const visible = refreshing.locator('main button').filter({ hasText: 'Proton Mail 2' });
+    await visible.waitFor({ timeout: 5000 });
+    await visible.evaluate((row) => {
+      const list = row.closest('main')!;
+      const replace = list.replaceChildren.bind(list);
+      list.replaceChildren = (...nodes) => {
+        (row as HTMLButtonElement).click();
+        replace(...nodes);
+      };
+    });
+    await run(other, 'history.pushState(null, "", "#fifth"); document.body.prepend("Shared agenda "); true');
+    check(await poll(() => activeTab(dock), (id) => id === other, 3500) === other, 'a click between publication and repaint opens the visible account');
+    if (!refreshing.isClosed()) await refreshing.close();
     await run(other, 'new Notification("Fixture extra") && true');
     check(await poll(async () => bus!.notifications.some((item) => item.summary === 'Proton Mail 2 · Fixture extra'), Boolean, 5000), 'desktop notifications identify the numbered login');
     await clickMenu(dock, other, 'Mute notifications');
@@ -796,10 +819,30 @@ async function withAccountsProfile(): Promise<void> {
     await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().find((win) => win.contentView.children.length > 0)!.setContentSize(640, 480));
     await action(mail).click();
     await dock.waitForSelector('#dock[data-compact]');
-    const badge = await action(other).locator('.tile').evaluate((tile) => getComputedStyle(tile, '::after').content);
-    check(badge === '"2"', 'a collapsed tab keeps its account number');
+    const badge = await action(other).locator('.tile').evaluate((tile) => {
+      const tag = getComputedStyle(tile, '::after');
+      return { label: tag.content, radius: tag.borderRadius, bottom: tag.bottom };
+    });
+    check(badge.label === '"2"' && badge.radius === '5px' && badge.bottom === '-4px',
+      'a collapsed tab shows a square account tag at the bottom, separate from unread counts');
     await screenshot(app, 'accounts-compact', { x: 0, y: 416, width: 640, height: 64, scale: 1 });
+    await dock.evaluate(() => document.documentElement.dataset.theme = 'bakelite');
+    await screenshot(app, 'accounts-compact-dark', { x: 0, y: 416, width: 640, height: 64, scale: 1 });
     await action(other).click();
+    await action(other).evaluate((tab) => Promise.allSettled(tab.getAnimations({ subtree: true }).map((a) => a.finished)));
+    const gap = await action(other).evaluate((tab) => {
+      const dock = tab.closest('#dock')!;
+      const compressed = dock.hasAttribute('data-icons');
+      dock.setAttribute('data-icons', '');
+      const tile = tab.querySelector('.tile')!;
+      const marker = getComputedStyle(tab, '::before');
+      const tag = getComputedStyle(tile, '::after');
+      const left = tile.getBoundingClientRect().right - tab.getBoundingClientRect().left - parseFloat(tag.right) - parseFloat(tag.width);
+      const space = left - parseFloat(marker.left) - parseFloat(marker.width) / 2;
+      dock.toggleAttribute('data-icons', compressed);
+      return space;
+    });
+    check(gap >= 1, 'the active marker clears the account tag in icon-only mode', gap + 'px');
     await shutdown(app);
 
     app = await start();
@@ -821,10 +864,18 @@ async function withAccountsProfile(): Promise<void> {
     await write(other, 'again');
     await clickMenu(dock, null, 'Settings');
     const settings = await page('settings');
+    await settings.locator('#manage').waitFor();
+    const switchSize = (page: Page) => page.locator('input[role=switch]:visible').first().evaluate((el: HTMLInputElement) => [el.offsetWidth, el.offsetHeight]);
+    const settingsSize = await switchSize(settings);
+    check(await settings.locator('#app-summary').innerText() === ids.length + ' tabs on', 'Settings counts enabled account tabs');
     await settings.locator('#manage').click();
     const manage = await page('apps');
     await manage.waitForSelector('[data-add]');
+    const chooserSize = await switchSize(manage);
+    check(String(settingsSize) === '44,26' && String(settingsSize) === String(chooserSize), 'Settings and Your apps use the same switch size', String(chooserSize));
     await manage.screenshot({ path: join(verify, 'accounts-manage.png') });
+    await manage.evaluate(() => document.documentElement.dataset.theme = 'bakelite');
+    await manage.screenshot({ path: join(verify, 'accounts-manage-dark.png'), animations: 'disabled' });
     const protectedBase = await manage.evaluate(() => window.kainosApps.remove('proton-mail'));
     check(!protectedBase && await read(mail) === 'first/profile=first', 'the chooser cannot remove the original partition');
     const remove = manage.getByRole('button', { name: 'Remove Proton Mail 2' });
@@ -1103,7 +1154,7 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     for (const id of ['inbox', 'streamroom'] as const) check((await poll(() => status(page, id), (v) => v === 'ready', 30_000)) === 'ready', `${id} loads (quiet section)`);
 
     // A phone, so Texts has unread texts and calls can ring.
-    const pairing = await startPairing(syncPort, 'Pixel 9');
+    const pairing = await pairTestPhone();
     await poll(() => inPage<string>('inbox', 'document.body.innerText'), (t) => t.includes(`${pairing.code.slice(0, 3)} ${pairing.code.slice(3)}`), 10_000);
     await inPage('inbox', `document.querySelector('.primary').click(); 1`, true);
     pairing.confirm();
@@ -1462,8 +1513,8 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     check(outgoing.key === key && outgoing.to === pictureTo && outgoing.caption === 'See you on Saturday!' && outgoing.jpeg.startsWith('/9j/'),
       'the fake phone gets a JPEG, caption and the confirmed number in one MMS request');
     smsPhone.send({ t: 'pictureResult', id: outgoing.id, status: 'sent', error: null });
-    const notice = await poll(() => inPage<string>('inbox', "document.querySelector('.mms-notice')?.innerText ?? ''"), (text) => text.includes(pictureTo), 4000);
-    check(notice.includes(pictureTo) && !smsPhone.frames.some((f) => f.t === 'send' || f.t === 'fileOffer'), 'the phone confirms the MMS without a separate SMS or file transfer');
+    const notice = await poll(() => inPage<string>('inbox', "document.querySelector('.mms-notice')?.innerText ?? ''"), (text) => text.includes('MMS sent to Sam.'), 4000);
+    check(notice.includes('MMS sent to Sam.') && !smsPhone.frames.some((f) => f.t === 'send' || f.t === 'fileOffer'), 'the phone confirms the MMS without a separate SMS or file transfer');
 
     // Until I turn it off lasts across a restart.
     await clickTray('Quiet until I turn it off');
@@ -1587,7 +1638,7 @@ async function pilotLamps(profile: string, roomOrigin: string): Promise<void> {
     check((await dockView()) === null && (await lamps(page)).length === 0, 'with the dock hidden and nothing unread, no lamp is lit and the dock has no view');
 
     // Texts counts an unread text; Streamroom has unread without a number.
-    const pairing = await startPairing(syncPort, 'Pixel 9');
+    const pairing = await pairTestPhone();
     await poll(() => inPage<string>('inbox', 'document.body.innerText'), (t) => t.includes(`${pairing.code.slice(0, 3)} ${pairing.code.slice(3)}`), 10_000);
     await inPage('inbox', `document.querySelector('.primary').click(); 1`, true);
     pairing.confirm();
@@ -1977,6 +2028,11 @@ async function background(profile: string): Promise<void> {
 }
 
 /** Whether something accepts TCP connections on this PC's `port` (the phone sync, while Texts is on). */
+async function pairTestPhone() {
+  if (!await poll(() => listening(syncPort), Boolean, 10_000)) throw Error('Texts never started listening for the fake phone');
+  return startPairing(syncPort, 'Pixel 9');
+}
+
 function listening(port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = connect({ host: '127.0.0.1', port });
@@ -2023,7 +2079,7 @@ async function welcome(profile: string): Promise<void> {
     await choose.locator('.app', { hasText: 'Texts' }).click();
     await choose.locator('.app', { hasText: 'Proton Mail' }).click();
     const ready = { button: await choose.locator('#save').innerText(), dock: await choose.locator('#dock .tile').count() };
-    check(JSON.stringify(ready) === JSON.stringify({ button: 'Start with 2 apps', dock: 2 }), 'switching apps on fills the dock preview and names the count on Start', JSON.stringify(ready));
+    check(JSON.stringify(ready) === JSON.stringify({ button: 'Start with 2 tabs', dock: 2 }), 'switching apps on fills the dock preview and names the count on Start', JSON.stringify(ready));
     await choose.screenshot({ path: join(verify, '09-choose-your-apps.png') });
     await choose.locator('#save').click();
     const gone = await poll(async () => choose.isClosed() || !(await choose.locator('#save').isVisible().catch(() => false)), Boolean, 5000);
@@ -2237,7 +2293,7 @@ async function run(profile: string): Promise<void> {
       await measureContrast(`${name}: the Texts setup screen`, () => inService<Measured[]>(app, 'inbox', CONTRAST_WALK));
     }
     await pickTheme(app, page, 'Match system');
-    const pairing = await startPairing(syncPort, 'Pixel 9');
+    const pairing = await pairTestPhone();
     const shownCode = `${pairing.code.slice(0, 3)} ${pairing.code.slice(3)}`;
     check((await poll(smsText, (t) => t.includes(shownCode), 5000)).includes(shownCode), 'a phone asking to pair shows the same code on the PC', shownCode);
     await screenshot(app, '04d-sms-pairing');

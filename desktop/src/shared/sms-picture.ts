@@ -10,6 +10,9 @@ export type PictureResult =
   | { readonly status: 'sent'; readonly error: null }
   | { readonly status: 'failed' | 'unknown'; readonly error: string };
 
+export type PictureDraft = Picture & { readonly generation: number };
+export type PictureOutcome = PictureResult & { readonly previousPhone?: true };
+
 export const MAX_PICTURE_BYTES = 270_000;
 export const MAX_CAPTION = 1000;
 

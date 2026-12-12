@@ -5,6 +5,7 @@ import type { Picture, PictureResult } from '../src/shared/sms-picture.ts';
 
 declare global {
   interface Window {
+    replacePhone(): void;
     forgetPhone(): void;
     receivedPictures: Picture[];
     typedTexts: number;
@@ -27,8 +28,9 @@ test('Texts previews one picture, keeps SMS separate and sends only on explicit 
     window.typedTexts = 0;
     const chat = { title: 'Juliette', key: 'sms|t:42', sender: 'person', isGroup: false, canReply: true, unread: 0,
       lastActivityMs: Date.now(), messages: [{ id: 'm1', timeMs: Date.now(), text: 'How was the coast?', outgoing: false }] };
+    let generation = 1;
     const state = (canSendPicture: boolean, pictureTo = to) => ({
-      name: 'Studio', phone: { name: 'Pixel 9', connected: true, canSendPicture }, pairing: null,
+      name: 'Studio', phone: { generation, name: 'Pixel 9', connected: true, canSendPicture }, pairing: null,
       conversations: [{ ...chat, pictureTo }, { ...chat, key: 'notice', title: 'Unknown sender' }],
       sending: [], failures: {}, returned: {}, sentAfterAll: {}, newText: {}, call: null, calls: [], callAction: {}, ringAction: {},
     });
@@ -36,7 +38,8 @@ test('Texts previews one picture, keeps SMS separate and sends only on explicit 
       onShown: (show: (visible: boolean) => void) => show(true),
       onState: (render: (s: unknown) => void) => {
         window.phoneState = (can, number) => render(state(can, number));
-        window.forgetPhone = () => render({ ...state(false), conversations: [], phone: null });
+        window.replacePhone = () => { generation++; render(state(true)); };
+        window.forgetPhone = () => { generation++; render({ ...state(false), conversations: [], phone: null }); };
       },
       onOpenKey: noop, onOpenCalls: noop, onOpenNewText: noop, onOpenDial: noop, markRead: noop,
       getState: async () => state(true),
@@ -106,6 +109,18 @@ test('Texts previews one picture, keeps SMS separate and sends only on explicit 
     }, { type, image });
     await dialog.getByText(/Carrier charges/).waitFor();
   };
+  const outside = await page.evaluate(() => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(['sample'], 'photo.png', { type: 'image/png' }));
+    const drag = (name: string) => new DragEvent(name, { bubbles: true, cancelable: true, dataTransfer });
+    const form = document.querySelector('.composer')!;
+    form.dispatchEvent(drag('dragover'));
+    const prompted = form.hasAttribute('data-drop');
+    form.dispatchEvent(drag('dragleave'));
+    return [prompted, !form.hasAttribute('data-drop'), !document.body.dispatchEvent(drag('drop'))];
+  });
+  assert.deepEqual(outside, [true, true, true]);
+  assert.equal(await dialog.count(), 0);
   await pasteOrDrop('paste');
   await page.getByLabel('MMS caption').fill('Windy but worth the climb.');
   assert.equal(await page.getByLabel('MMS recipient').inputValue(), to);
@@ -125,7 +140,19 @@ test('Texts previews one picture, keeps SMS separate and sends only on explicit 
   await dialog.getByText(/Carrier charges/).waitFor();
   await page.getByLabel('MMS caption').fill('À demain 📷');
   await send.click();
-  assert.equal(await send.isDisabled(), true);
+  assert.ok(await page.getByRole('button', { name: 'Sending…' }).isDisabled());
+  assert.equal(await page.locator('.mms .signal').isVisible(), true);
+  await page.evaluate(() => document.documentElement.setAttribute('data-reduce-motion', ''));
+  const still = () => page.locator('.mms .signal').evaluate((bar) => {
+    const fill = getComputedStyle(bar, '::after');
+    return fill.width === getComputedStyle(bar).width && fill.opacity === '0.45' && fill.animationName === 'none';
+  });
+  assert.equal(await still(), true);
+  if (output) await page.screenshot({ path: output + '-waiting.png' });
+  await page.evaluate(() => document.documentElement.removeAttribute('data-reduce-motion'));
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.equal(await still(), true);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   const [picture] = await page.evaluate(() => window.receivedPictures);
   assert.equal(picture?.caption, 'À demain 📷');
   assert.equal(picture?.key, 'sms|t:42');
@@ -135,7 +162,7 @@ test('Texts previews one picture, keeps SMS separate and sends only on explicit 
   await dialog.getByText(/Mobile data disabled/).waitFor();
   await send.click();
   await page.evaluate(() => window.finishPicture({ status: 'unknown', error: 'Disconnected' }));
-  await dialog.getByText(/Check your phone/).waitFor();
+  await dialog.getByText(/Check Pixel 9/).waitFor();
   assert.equal(await send.count(), 0);
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await pasteOrDrop('drop');
@@ -160,9 +187,9 @@ test('Texts previews one picture, keeps SMS separate and sends only on explicit 
   assert.equal(last?.key, null);
   assert.equal(last?.to, '+33612345670');
   assert.equal(last?.caption, '');
-  await page.getByRole('button', { name: 'Hide', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide and keep sending', exact: true }).click();
   await page.evaluate(() => window.finishPicture({ status: 'unknown', error: 'Disconnected' }));
-  await page.getByText(/Check your phone/).waitFor();
+  await page.getByText(/Check Pixel 9/).waitFor();
   await file.setInputFiles(imageFile);
   await dialog.getByText(/Carrier charges/).waitFor();
   await number.fill('+33612345670');
@@ -186,5 +213,36 @@ test('Texts previews one picture, keeps SMS separate and sends only on explicit 
   assert.ok(!result.includes('+33612345671'));
   assert.equal(await page.evaluate(() => window.receivedPictures.length), 6);
   assert.equal(await page.evaluate(() => window.typedTexts), 0);
+  await file.setInputFiles(imageFile);
+  await dialog.getByText(/Carrier charges/).waitFor();
+  await number.fill('+33612345672');
+  await send.click();
+  await page.evaluate(() => {
+    window.replacePhone();
+    window.finishPicture({ status: 'sent', error: null });
+  });
+  const swapped = await page.locator('.mms-notice').innerText();
+  assert.match(swapped, /previous phone sent the MMS/);
+  assert.ok(!swapped.includes('+33612345672'));
+  const landscape = await page.evaluate(() => {
+    const c = document.createElement('canvas');
+    c.width = 900;
+    c.height = 500;
+    return c.toDataURL('image/jpeg').split(',')[1]!;
+  });
+  const jpeg = Buffer.from(landscape, 'base64');
+  const orientation6 = Buffer.from('ffe100224578696600004d4d002a00000008000101120003000000010006000000000000', 'hex');
+  await file.setInputFiles({ name: 'portrait.jpg', mimeType: 'image/jpeg',
+    buffer: Buffer.concat([jpeg.subarray(0, 2), orientation6, jpeg.subarray(2)]) });
+  await dialog.getByText(/Carrier charges/).waitFor();
+  const portrait = await dialog.locator('canvas').evaluate((node: HTMLCanvasElement) => {
+    const box = node.getBoundingClientRect();
+    return node.height > node.width && Math.abs(box.width - box.height * node.width / node.height) < 1;
+  });
+  assert.ok(portrait, 'the preview fits the rotated portrait without letterboxing');
+  if (output) await page.screenshot({ path: output + '-portrait.png' });
+  await page.evaluate(() => window.replacePhone());
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('.mms-notice').count(), 0);
   assert.deepEqual(errors, []);
 });

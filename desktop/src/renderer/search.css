@@ -35,11 +35,11 @@ input {
 }
 input::-webkit-search-cancel-button {
   appearance: none;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   cursor: pointer;
-  background: linear-gradient(45deg, transparent 45%, var(--accent) 45% 55%, transparent 55%),
-              linear-gradient(-45deg, transparent 45%, var(--accent) 45% 55%, transparent 55%);
+  background: linear-gradient(45deg, transparent 46%, var(--accent) 46% 54%, transparent 54%),
+              linear-gradient(-45deg, transparent 46%, var(--accent) 46% 54%, transparent 54%);
 }
 input::placeholder { color: var(--ink-soft); }
 p, small, footer { font-size: 14px; color: var(--ink-soft); }
@@ -60,12 +60,26 @@ button, .source {
   color: inherit;
   background: var(--surface);
 }
-button { cursor: pointer; }
+button { cursor: pointer; --behind: var(--surface); }
+main[aria-busy=true] { opacity: .58; transition: opacity var(--tint) 120ms; }
+.tile, .avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--brand);
+  color: #fff;
+}
+.tile svg { width: 17px; height: 17px; fill: currentColor; }
+.tile .glyph-stroke { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.avatar { border-radius: 50%; background: var(--rail); color: var(--accent); font-size: 14px; }
 button + button, .source + .source { border-top: 1px solid var(--rail-edge); }
-button:hover, button:focus-visible, body:has(input:focus) button.first { background: var(--well); }
+button:hover, button:focus-visible, body:has(input:focus) button.first { --behind: var(--well); background: var(--well); }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
 button:focus-visible, body:has(input:focus) button.first { box-shadow: inset 4px 0 var(--accent); }
-button > span, .source > span { flex: 1; overflow-wrap: anywhere; min-width: 0; }
+button > span:last-of-type, .source > span { flex: 1; overflow-wrap: anywhere; min-width: 0; }
 button > span { font-weight: bold; }
 button > b { color: var(--accent); font-size: 15px; }
 small { display: block; font-weight: normal; }

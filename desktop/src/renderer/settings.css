@@ -43,26 +43,6 @@ p { margin: 0 0 8px; }
 [hidden] { display: none; }
 label { cursor: pointer; }
 label:has(:disabled), input:disabled { cursor: default; }
-input[role=switch] {
-  flex: none;
-  appearance: none;
-  width: 42px;
-  height: 25px;
-  border: 1px solid var(--outline);
-  border-radius: 20px;
-  background: var(--rail);
-}
-input[role=switch]::after {
-  content: '';
-  display: block;
-  width: 17px;
-  height: 17px;
-  border-radius: 50%;
-  background: var(--ink-soft);
-  margin: 3px;
-}
-input[role=switch]:checked { background: var(--accent); border-color: var(--accent); }
-input[role=switch]:checked::after { transform: translateX(17px); background: var(--accent-ink); }
 input:disabled { opacity: 0.6; }
 fieldset {
   display: grid;
@@ -116,7 +96,7 @@ code { display: block; padding: 3px 0; font-size: 14px; user-select: all; }
 
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-reduce-motion]) fieldset label:hover .theme-sample { transform: translateY(-2px); }
-  .theme-sample, input[role=switch]::after { transition: transform 165ms cubic-bezier(.2,.8,.2,1); }
+  .theme-sample { transition: transform var(--move); }
   section:not([hidden]) { animation: open-section 160ms ease-out; }
   @keyframes open-section {
     from { opacity: .5; transform: translateX(6px); }

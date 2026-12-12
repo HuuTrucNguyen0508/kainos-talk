@@ -70,4 +70,11 @@ test('Settings previews every theme and respects both system and app motion pref
       if (name === 'Shortcuts') assert.ok(await page.locator('#keys').isHidden());
     }
   }
+  await page.getByRole('tab', { name: 'General' }).click();
+  const panel = page.locator('main');
+  const scrolled = await panel.evaluate((node) => { node.scrollTop = 218; return node.scrollTop; });
+  assert.ok(scrolled > 100);
+  await page.getByRole('tab', { name: 'Phone' }).click();
+  await page.getByRole('tab', { name: 'General' }).click();
+  assert.equal(await panel.evaluate((node) => node.scrollTop), scrolled, 'returning to a section restores its scroll position');
 });

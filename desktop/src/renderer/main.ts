@@ -1,3 +1,4 @@
+import { serviceTile } from './service-tile.ts';
 import { dropIndex, makeRoom } from '../shared/dock-order.ts';
 import { DOCK_FLOAT, type DockFrame, type DockSize, type KainosApi, type ServiceSnapshot, type Snapshot } from '../shared/ipc.ts';
 import type { PhoneBattery } from '../shared/sms.ts';
@@ -47,14 +48,6 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: strin
   node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
-}
-
-function serviceTile(service: ServiceSnapshot): HTMLElement {
-  const tile = element('span', 'tile');
-  tile.style.setProperty('--brand', service.color);
-  if (service.accountNumber) tile.dataset.account = String(service.accountNumber);
-  tile.append(icon([service.glyph], `glyph-${service.paint}`));
-  return tile;
 }
 
 interface Tab {
@@ -127,7 +120,7 @@ function createTab(service: ServiceSnapshot): Tab {
   onMenu(button, (at) => window.kainos.openServiceMenu(service.id, at));
   const state = element('span', 'state');
   state.setAttribute('aria-hidden', 'true');
-  button.append(serviceTile(service), element('span', 'name', service.name), state);
+  button.append(serviceTile(service, service.accountNumber), element('span', 'name', service.name), state);
   item.append(button);
   return { item, button, state, name: service.name };
 }
@@ -444,7 +437,7 @@ function renderStage(snapshot: Snapshot): void {
   const notice = element('section', 'notice');
   notice.dataset.state = service.status.kind;
   const body = element('div', '');
-  notice.append(serviceTile(service), body);
+  notice.append(serviceTile(service, service.accountNumber), body);
   if (service.status.kind === 'loading') {
     const where = service.host ? `Connecting to ${service.host}. ` : '';
     body.append(element('h1', '', `Opening ${service.name}`), element('p', '', `${where}The other services stay open while you wait.`), element('div', 'signal'));

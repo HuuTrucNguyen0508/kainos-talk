@@ -1,4 +1,4 @@
-import type { Picture, PictureResult } from './sms-picture.ts';
+import type { PictureDraft, PictureOutcome } from './sms-picture.ts';
 import type { CallEntry, ContactsResult, LiveCall, SyncConversation } from './sync-protocol.ts';
 
 /** Everything the SMS view shows: the sync server's state. */
@@ -8,6 +8,7 @@ export interface SmsState {
   readonly listening: { readonly ok: true; readonly port: number } | { readonly ok: false; readonly error: string };
   /** The paired phone, if any. */
   readonly phone: {
+    readonly generation: number;
     readonly name: string;
     readonly connected: boolean;
     /** The connected phone's battery, once it sent one; null while it is away. */
@@ -176,7 +177,7 @@ export interface SmsApi {
   forgetPhone(): void;
   /** A new text to a phone number. */
   send(to: string, text: string): void;
-  sendPicture(picture: Picture): Promise<PictureResult>;
+  sendPicture(picture: PictureDraft): Promise<PictureOutcome>;
   answer(): void;
   hangUp(): void;
   /** Calls a number, or the one number of a text conversation. */

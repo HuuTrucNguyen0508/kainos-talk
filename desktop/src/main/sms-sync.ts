@@ -1,4 +1,4 @@
-import { MAX_CAPTION, MAX_PICTURE_BYTES, isPictureKey, pictureNumber, type Picture, type PictureResult } from '../shared/sms-picture.ts';
+import { MAX_CAPTION, MAX_PICTURE_BYTES, isPictureKey, pictureNumber, type PictureDraft, type PictureOutcome } from '../shared/sms-picture.ts';
 import { randomBytes, randomUUID, timingSafeEqual, X509Certificate } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { hostname, networkInterfaces } from 'node:os';
@@ -36,9 +36,10 @@ import {
 } from '../shared/sync-protocol.ts';
 import { LINK_LOST, NO_ANSWER, isPhoneNumber, mayHaveSent, type CallAudio, type PhoneBattery, type Returned, type SmsState } from '../shared/sms.ts';
 
-function isPicture(value: unknown): value is Picture {
+function isPicture(value: unknown): value is PictureDraft {
   if (!value || typeof value !== 'object') return false;
-  const { key, to, caption, jpeg } = value as Partial<Picture>;
+  const { generation, key, to, caption, jpeg } = value as Partial<PictureDraft>;
+  if (!Number.isSafeInteger(generation)) return false;
   if (key !== null && !isPictureKey(key)) return false;
   if (typeof to !== 'string' || pictureNumber(to) !== to || typeof caption !== 'string' || caption.length > MAX_CAPTION) return false;
   if (typeof jpeg !== 'string' || jpeg.length > MAX_PICTURE_BYTES / 3 * 4 || !jpeg.startsWith('/9j/')) return false;
@@ -89,7 +90,7 @@ export interface SmsSync {
   forgetPhone(): void;
   /** Sends a new text to a number through the phone; false when no phone is connected. */
   send(to: string, text: string): boolean;
-  sendPicture(picture: unknown): Promise<PictureResult>;
+  sendPicture(picture: unknown): Promise<PictureOutcome>;
   /** Answers the ringing call; false when no phone is connected or nothing rings. */
   answer(): boolean;
   /** Ends the call, or declines it while it rings. */
@@ -281,6 +282,7 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
   mkdirSync(options.dir, { recursive: true });
   const tls = await loadTls(options.dir);
   const fingerprint = new X509Certificate(tls.cert).fingerprint256.replaceAll(':', '');
+  let generation = 0;
   const phoneFile = join(options.dir, 'phone.json');
   // A phone paired before certificates (protocol 1, a shared secret) must pair again.
   let phone = readJson<PairedPhone>(phoneFile) ?? undefined;
@@ -378,6 +380,7 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
 
   /** Everything the paired phone sent, dropped when it is forgotten or another phone takes its place. */
   function dropPhoneData(): void {
+    generation++;
     for (const pending of replies.values()) clearTimeout(pending.timer);
     replies.clear();
     failures.clear();
@@ -765,7 +768,7 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
         name: hostname(),
         listening: listenError ? { ok: false, error: listenError } : { ok: true, port },
         phone: phone
-          ? { name: phone.name, connected: connection !== undefined, battery: connection ? battery : null, canRing: canRing(), canBrowse: canBrowse(), canFindContacts: canFindContacts(), canSendPicture: canSendPicture(), ...(phoneVersion !== undefined && !connection ? { otherVersion: 'older' as const } : {}) }
+          ? { generation, name: phone.name, connected: connection !== undefined, battery: connection ? battery : null, canRing: canRing(), canBrowse: canBrowse(), canFindContacts: canFindContacts(), canSendPicture: canSendPicture(), ...(phoneVersion !== undefined && !connection ? { otherVersion: 'older' as const } : {}) }
           : null,
         pairing: pairing?.phase === 'shown' ? { device: pairing.device, code: pairing.code, pcAccepted: pairing.pcAccepted, phoneConfirmed: pairing.phoneConfirmed } : null,
         conversations: [...conversations.values()].sort((a, b) => b.lastActivityMs - a.lastActivityMs),
@@ -805,8 +808,9 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
       return request(NEW_TEXT, (id) => ({ t: 'send', id, to: to.trim(), text }), { text, to: to.trim() });
     },
     async sendPicture(picture) {
-      if (!canSendPicture()) return { status: 'failed', error: connection ? 'Update Kainos Talk on the phone to send pictures.' : 'The phone is disconnected.' };
       if (!isPicture(picture)) return { status: 'failed', error: 'Choose a JPEG and one phone number.' };
+      if (picture.generation !== generation) return { status: 'failed', error: 'The phone changed. Open the picture again.', previousPhone: true };
+      if (!canSendPicture()) return { status: 'failed', error: connection ? 'Update Kainos Talk on the phone to send pictures.' : 'The phone is disconnected.' };
       const { to, key, caption, jpeg } = picture;
       if (key !== null && conversations.get(key)?.pictureTo !== to) {
         return { status: 'failed', error: 'The conversation no longer has this one number.' };
@@ -815,6 +819,7 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
         return { status: 'failed', error: 'Another MMS is in progress.' };
       }
       const answer = await ask({ t: 'sendPicture', id: randomUUID(), key, to, jpeg, caption });
+      if (picture.generation !== generation) return { status: 'unknown', error: LINK_LOST, previousPhone: true };
       if (typeof answer === 'string') return { status: 'unknown', error: answer };
       if (answer.t !== 'pictureResult') return { status: 'unknown', error: 'Unexpected answer from the phone.' };
       return answer.status === 'sent' ? { status: 'sent', error: null } : { status: answer.status, error: answer.error };

@@ -1,12 +1,13 @@
 import type { BrowserWindow, IpcMainEvent, WebContents } from 'electron';
 import { toolWindow, type ToolOptions } from './tool-window.ts';
 import { SearchChannel, MAX_SEARCH_LENGTH, type SearchState } from '../shared/search.ts';
+import type { ServiceIcon } from '../shared/services.ts';
 import type { SmsState } from '../shared/sms.ts';
 import { highlight, pageStatus, searchPage, type SearchService } from './search-pages.ts';
 import { searchTexts } from './search-texts.ts';
 
 export function createSearch(options: ToolOptions & {
-  services(): readonly SearchService[];
+  services(): readonly (SearchService & { icon: ServiceIcon; accountNumber?: number })[];
   sms(): SmsState | undefined;
   openText(key: string, messageId?: string): void;
   openService(id: string): void;
@@ -37,11 +38,13 @@ export function createSearch(options: ToolOptions & {
     let query = '';
     let pending = new AbortController();
     let timer: NodeJS.Timeout | undefined;
-    let shown: {
-      revision: number;
+    let refreshAfterRender = false;
+    let nextRow = 0;
+    let rowIds = new Map<string, number>();
+    const revisions = new Map<number, {
       pages: (string | undefined)[];
-      texts: ReturnType<typeof searchTexts>['hits'];
-    } | undefined;
+      texts: { key: string; messageId: string | undefined }[];
+    }>();
 
     function cancel(): void {
       clearTimeout(timer);
@@ -64,6 +67,10 @@ export function createSearch(options: ToolOptions & {
     }
 
     async function run(signal: AbortSignal): Promise<void> {
+      if (revisions.size === 2) {
+        refreshAfterRender = true;
+        return;
+      }
       const { services } = snapshot;
       const pages = await Promise.all(services.map((service) => searchPage(service, query, signal)));
       if (signal.aborted) return;
@@ -72,18 +79,35 @@ export function createSearch(options: ToolOptions & {
       const { conversations, phone } = snapshot;
       const { hits, more } = searchTexts(conversations, query);
       revision++;
-      shown = {
-        revision,
+      const ids = new Map<string, number>();
+      function rowId(key: string): number {
+        const id = rowIds.get(key) ?? ++nextRow;
+        ids.set(key, id);
+        return id;
+      }
+      revisions.set(revision, {
         pages: pages.map(({ matches }, i) => typeof matches === 'number' && matches > 0 ? services[i]!.id : undefined),
-        texts: hits,
+        texts: hits.map(({ key, messageId }) => ({ key, messageId })),
+      });
+      const results: SearchState = {
+        revision, query, phone, conversations: conversations.length, more,
+        pages: pages.map((page, index) => {
+          const { id, icon, accountNumber } = services[index]!;
+          return { ...page, id: rowId('page:' + id), icon, ...(accountNumber && { accountNumber }) };
+        }),
+        texts: hits.map(({ row, key }) => ({ ...row, id: rowId('text:' + key) })),
       };
-      const results: SearchState = { revision, query, phone, conversations: conversations.length, pages, texts: hits.map((hit) => hit.row), more };
+      rowIds = ids;
       contents.send(SearchChannel.state, results);
     }
 
     function start(text: string): void {
       cancel();
-      if (text !== query) shown = undefined;
+      refreshAfterRender = false;
+      if (text !== query) {
+        revisions.clear();
+        rowIds.clear();
+      }
       query = text;
       pending = new AbortController();
       const { signal } = pending;
@@ -110,10 +134,16 @@ export function createSearch(options: ToolOptions & {
       update();
       if (dialog === window) start(text.trim());
     });
+    contents.ipc.on(SearchChannel.rendered, (event, version: unknown) => {
+      if (!trusted(event) || typeof version !== 'number' || !revisions.has(version)) return;
+      for (const id of revisions.keys()) if (id < version) revisions.delete(id);
+      if (refreshAfterRender && revisions.size < 2) start(query);
+    });
     contents.ipc.on(SearchChannel.open, (event, version: unknown, kind: unknown, index: unknown) => {
       if (!trusted(event) || typeof index !== 'number' || !Number.isSafeInteger(index)) return;
       update();
-      if (!shown || shown.revision !== version || !query || dialog !== window) return;
+      const shown = typeof version === 'number' && revisions.get(version);
+      if (!shown || !query || dialog !== window) return;
       if (kind === 'text') {
         const hit = shown.texts[index];
         if (!hit || !snapshot.conversations.some(({ key }) => key === hit.key)) return;

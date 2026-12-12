@@ -10,18 +10,23 @@ const api = window.kainosSettings;
 const byId = (id: string) => document.getElementById(id)!;
 const input = (id: string) => byId(id) as HTMLInputElement;
 const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role=tab]')];
+const panel = document.querySelector('main')!;
+const offsets = new Map<HTMLButtonElement, number>();
 const narrow = matchMedia('(max-width: 680px)');
 const orient = () => document.querySelector('nav')!.setAttribute('aria-orientation', narrow.matches ? 'horizontal' : 'vertical');
 orient();
 narrow.addEventListener('change', orient);
 for (const [index, tab] of tabs.entries()) {
   tab.addEventListener('click', () => {
+    const current = tabs.find((item) => item.tabIndex === 0)!;
+    if (current === tab) return;
+    offsets.set(current, panel.scrollTop);
     for (const other of tabs) {
       other.tabIndex = other === tab ? 0 : -1;
       other.setAttribute('aria-selected', String(other === tab));
       byId(other.getAttribute('aria-controls')!).hidden = other !== tab;
     }
-    document.querySelector('main')!.scrollTop = 0;
+    panel.scrollTop = offsets.get(tab) ?? 0;
   });
   tab.addEventListener('keydown', (event) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
@@ -124,7 +129,7 @@ api.onState((state) => {
   byId('bindings').textContent = state.keys === undefined
     ? 'On Wayland, assign these commands in your desktop settings.'
     : 'You can also assign these commands in your desktop settings.';
-  byId('app-summary').textContent = state.apps.length === 1 ? '1 app enabled' : state.apps.length + ' apps enabled';
+  byId('app-summary').textContent = state.apps.length === 1 ? '1 tab on' : state.apps.length + ' tabs on';
   byId('phone-name').textContent = state.phone ?? 'No phone connected';
   byId('controls').textContent = state.phone ? 'Phone controls' : 'Set up…';
   input('clipboard').disabled = !state.phone;

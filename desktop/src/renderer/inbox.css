@@ -1075,38 +1075,9 @@ mark.match {
 .problem {
   color: var(--alert) !important;
 }
-.signal {
-  position: relative;
-  width: 300px;
-  max-width: 100%;
-  height: 3px;
-  margin-top: 16px;
-  overflow: hidden;
-  border-radius: 2px;
-  background: var(--rail-edge);
-}
-.signal::after {
-  content: '';
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 48px;
-  border-radius: 2px;
-  background: var(--accent);
-  animation: travel 1.4s ease-in-out infinite alternate;
-}
-@keyframes travel {
-  to {
-    transform: translateX(252px);
-  }
-}
 @media (prefers-reduced-motion: reduce) {
   .call-bar[data-phase='ringing'] .call-lamp {
     animation: none;
-  }
-  .signal::after {
-    animation: none;
-    width: 100%;
-    opacity: 0.45;
   }
 }
 
@@ -1151,7 +1122,17 @@ mark.match {
   overflow-wrap: anywhere;
   font-size: 21px;
 }
+.mms .signal {
+  width: 100%;
+  margin: 0;
+}
+form[data-drop] :is(.field, textarea.input) {
+  outline: 2px dashed var(--accent);
+  outline-offset: 3px;
+}
 .mms input:read-only {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .03em;
   margin-top: -10px;
   padding: 0;
   min-height: 0;
@@ -1160,11 +1141,10 @@ mark.match {
   color: var(--ink-soft);
 }
 .mms canvas {
-  width: 100%;
-  height: clamp(110px, 34vh, 360px);
+  justify-self: center;
+  max-width: 100%;
+  max-height: clamp(110px, 34vh, 360px);
   border-radius: 12px;
-  background: var(--rail);
-  object-fit: contain;
 }
 .mms textarea {
   resize: vertical;
@@ -1215,7 +1195,7 @@ mark.match {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .bubble[data-arrived], .mms[open] { animation: arrive 165ms cubic-bezier(.15,.8,.25,1); }
+  .bubble[data-arrived], .mms[open], .mms-notice { animation: arrive var(--move); }
   @keyframes arrive {
     from { transform: translateY(6px); opacity: .6; }
   }

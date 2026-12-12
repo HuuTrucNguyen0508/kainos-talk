@@ -13,6 +13,8 @@ to a JPEG up to 1,600 pixels per side and 270,000 bytes. When the SIM reports a 
 MMS size limit, the phone resizes the picture to fit the complete message. If the picture
 and caption still exceed that limit, the phone stops before submitting the message.
 
+Choose **Hide and keep sending** to return to Texts while the phone sends. Changing the paired phone closes any picture preview. Open the picture again to send it through the new phone.
+
 **Sent** means Android reported a successful send. Delivery to the recipient is unconfirmed.
 If the link drops or the phone does not answer, check the phone before sending again.
 Kainos never retries automatically or sends the caption as a separate SMS.

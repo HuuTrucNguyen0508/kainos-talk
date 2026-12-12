@@ -119,26 +119,10 @@ fieldset {
 .account-action:hover {
   background: var(--well);
 }
-.tile[data-account] {
-  position: relative;
-}
-.tile[data-account]::after {
-  content: attr(data-account);
-  position: absolute;
-  right: -4px;
-  bottom: -4px;
-  padding-inline: 3px;
-  min-width: 12px;
-  line-height: 18px;
-  font-size: 13px;
-  font-weight: 700;
-  text-align: center;
-  border-radius: 10px;
-  background: var(--ink);
-  color: var(--surface);
-  box-shadow: 0 0 0 1px var(--surface);
-}
+.app { --behind: var(--surface); }
+.app:has(.tile[data-account]):not(:has(.about)) { padding-block: 4px; }
 .app:hover {
+  --behind: var(--rail);
   background: var(--rail);
 }
 .app:has(input:focus-visible) {
@@ -182,38 +166,6 @@ fieldset {
   fill: currentColor;
 }
 
-/* The switch: a native checkbox drawn as a track and knob, so the keyboard and screen readers get the real thing. */
-.switch {
-  appearance: none;
-  position: relative;
-  width: 44px;
-  height: 26px;
-  margin: 0;
-  border: 1.5px solid var(--outline);
-  border-radius: 13px;
-  background: var(--raised);
-  cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease;
-}
-.switch::after {
-  content: '';
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 17px;
-  height: 17px;
-  border-radius: 50%;
-  background: var(--ink-soft);
-  transition: transform 120ms ease, background 120ms ease;
-}
-.switch:checked {
-  border-color: var(--accent);
-  background: var(--accent);
-}
-.switch:checked::after {
-  background: var(--accent-ink);
-  transform: translateX(18px);
-}
 .switch:focus-visible {
   outline: none;
 }
@@ -305,10 +257,6 @@ footer {
   cursor: default;
 }
 @media (prefers-reduced-motion: reduce) {
-  .switch,
-  .switch::after {
-    transition: none;
-  }
   .dock .tile {
     animation: none;
   }

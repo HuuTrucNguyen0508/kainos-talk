@@ -1,5 +1,6 @@
 import { addToOrder, isAccountProvider } from '../shared/accounts.ts';
 import type { AppChoice, AppsApi, AppsChoices } from '../shared/apps.ts';
+import { serviceTile } from './service-tile.ts';
 import './apps.css';
 
 declare global {
@@ -8,32 +9,12 @@ declare global {
   }
 }
 
-const SVG = 'http://www.w3.org/2000/svg';
 const form = document.querySelector<HTMLFormElement>('#apps')!;
 const list = document.querySelector<HTMLUListElement>('#list')!;
 const dock = document.querySelector<HTMLSpanElement>('#dock')!;
 const status = document.querySelector<HTMLParagraphElement>('#status')!;
 const save = document.querySelector<HTMLButtonElement>('#save')!;
 const cancel = document.querySelector<HTMLButtonElement>('#cancel')!;
-
-function tile(service: AppChoice): HTMLSpanElement {
-  const node = document.createElement('span');
-  node.className = 'tile';
-  node.style.setProperty('--brand', service.icon.color);
-  const svg = document.createElementNS(SVG, 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.setAttribute('class', `glyph-${service.icon.paint}`);
-  const path = document.createElementNS(SVG, 'path');
-  path.setAttribute('d', service.icon.glyph);
-  svg.append(path);
-  node.append(svg);
-  if (service.account) {
-    node.dataset.account = String(service.account.number);
-    node.setAttribute('aria-hidden', 'true');
-  }
-  return node;
-}
 
 let choices: AppsChoices = { firstRun: true, services: [] };
 const chosen = () => choices.services.filter((service) => list.querySelector<HTMLInputElement>(`input[value="${service.id}"]`)?.checked);
@@ -47,7 +28,7 @@ function update(): void {
   // Tiles keep the list's order, so the preview is the dock's order.
   for (const service of on) {
     if (shown.has(service.id)) continue;
-    const node = tile(service);
+    const node = serviceTile(service.icon, service.account?.number);
     node.dataset.id = service.id;
     const after = on.slice(0, on.indexOf(service)).reverse().map((other) => dock.querySelector(`[data-id="${other.id}"]`)).find(Boolean);
     if (after) after.after(node);
@@ -55,8 +36,8 @@ function update(): void {
   }
   for (const row of list.querySelectorAll('.app')) row.toggleAttribute('data-off', !row.querySelector('input')!.checked);
   save.disabled = on.length === 0;
-  status.textContent = on.length === 0 ? 'Pick at least one app.' : on.length === 1 ? '1 app on.' : `${on.length} apps on.`;
-  if (choices.firstRun) save.textContent = on.length === 0 ? 'Start' : on.length === 1 ? 'Start with 1 app' : `Start with ${on.length} apps`;
+  status.textContent = on.length === 0 ? 'Pick at least one app.' : on.length === 1 ? '1 tab on.' : `${on.length} tabs on.`;
+  if (choices.firstRun) save.textContent = on.length === 0 ? 'Start' : on.length === 1 ? 'Start with 1 tab' : `Start with ${on.length} tabs`;
 }
 
 function selectedRows(): AppChoice[] {
@@ -103,11 +84,7 @@ function render(): void {
       const name = document.createElement('span');
       name.className = 'name';
       name.textContent = service.name;
-      const about = document.createElement('span');
-      about.className = 'about';
-      about.textContent = draft ? 'New tab. Sign in when it opens.' : service.account ? 'Separate login and notifications.' : service.about;
-      about.id = `about-${service.id}`;
-      text.append(name, document.createElement('br'), about);
+      text.append(name);
       const input = document.createElement('input');
       input.type = 'checkbox';
       input.className = 'switch';
@@ -115,8 +92,15 @@ function render(): void {
       input.value = service.id;
       input.checked = service.on;
       input.setAttribute('aria-label', service.name);
-      input.setAttribute('aria-describedby', about.id);
-      label.append(tile(service), text, input);
+      if (draft || !service.account) {
+        const about = document.createElement('span');
+        about.className = 'about';
+        about.textContent = draft ? 'New tab. Sign in when it opens.' : service.about;
+        about.id = `about-${service.id}`;
+        text.append(document.createElement('br'), about);
+        input.setAttribute('aria-describedby', about.id);
+      }
+      label.append(serviceTile(service.icon, service.account?.number), text, input);
       row.append(label);
       if (service.account || isAccountProvider(service.id)) {
         const action = document.createElement('button');
