@@ -17,13 +17,16 @@ interface Bridge {
   onClick(listener: (id: number) => void): void;
 }
 
+const account = process.argv.find((arg) => arg.startsWith('--kainos-account='))?.slice('--kainos-account='.length);
+
 // Ids start at a random point for each page load, so a notification from before a reload is
 // never mistaken for a new one with the same number. 2^40 leaves room under 2^53.
 let nextId = Math.floor(Math.random() * 2 ** 40);
 const bridge: Bridge = {
   show(request) {
     const id = ++nextId;
-    ipcRenderer.send(Channel.notificationShow, { ...request, id });
+    const title = account ? `${account} · ${request.title}` : request.title;
+    ipcRenderer.send(Channel.notificationShow, { ...request, title, id });
     return id;
   },
   close: (id) => ipcRenderer.send(Channel.notificationClose, id),

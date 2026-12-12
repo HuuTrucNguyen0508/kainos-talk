@@ -90,12 +90,53 @@ fieldset {
 }
 .app {
   display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) auto;
+  grid-template-columns: 40px minmax(0, 1fr) auto 44px;
   gap: 14px;
   align-items: center;
   padding: 10px 12px;
   border-radius: 14px;
+}
+.app label {
+  display: contents;
   cursor: pointer;
+}
+.app .switch {
+  grid-column: 4;
+  grid-row: 1;
+}
+.account-action {
+  grid-column: 3;
+  grid-row: 1;
+  border: 0;
+  background: none;
+  border-radius: 8px;
+  padding: 8px;
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--accent);
+  cursor: pointer;
+}
+.account-action:hover {
+  background: var(--well);
+}
+.tile[data-account] {
+  position: relative;
+}
+.tile[data-account]::after {
+  content: attr(data-account);
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  padding-inline: 3px;
+  min-width: 12px;
+  line-height: 18px;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+  border-radius: 10px;
+  background: var(--ink);
+  color: var(--surface);
+  box-shadow: 0 0 0 1px var(--surface);
 }
 .app:hover {
   background: var(--rail);
@@ -202,7 +243,8 @@ footer {
   min-width: 0;
   min-height: 46px;
   padding: 7px;
-  overflow: hidden;
+  overflow-x: auto;
+  scrollbar-width: none;
   border-radius: 14px;
   background: var(--rail);
   box-shadow: var(--shadow-island);
@@ -269,5 +311,18 @@ footer {
   }
   .dock .tile {
     animation: none;
+  }
+}
+
+@media (max-height: 650px) {
+  form {
+    padding-top: 16px;
+    gap: 12px;
+  }
+  .mark {
+    display: none;
+  }
+  footer {
+    padding-block: 12px;
   }
 }

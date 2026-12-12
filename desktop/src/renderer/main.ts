@@ -52,6 +52,7 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: strin
 function serviceTile(service: ServiceSnapshot): HTMLElement {
   const tile = element('span', 'tile');
   tile.style.setProperty('--brand', service.color);
+  if (service.accountNumber) tile.dataset.account = String(service.accountNumber);
   tile.append(icon([service.glyph], `glyph-${service.paint}`));
   return tile;
 }
@@ -652,12 +653,14 @@ function renderQuiet(quiet: string | null): void {
 }
 
 function render(snapshot: Snapshot): void {
+  const switched = snapshot.activeId !== current?.activeId;
   current = snapshot;
   renderTabs(snapshot);
   renderPhone(snapshot);
   renderQuiet(snapshot.quiet);
   renderStage(snapshot);
   fitNames();
+  if (switched) tabs.get(snapshot.activeId)?.button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
 // The dock options menu: from the mark, or a right-click on the dock's empty space. A keyboard

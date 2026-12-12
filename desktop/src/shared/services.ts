@@ -1,3 +1,4 @@
+import type { Account } from './accounts.ts';
 import { DEFAULT_LOCAL_PORT, localServer } from './streamroom.ts';
 import { NO_UNREAD, unreadFromGmailTitle, unreadFromTitlePrefix, type Unread } from './unread.ts';
 
@@ -16,6 +17,7 @@ import { NO_UNREAD, unreadFromGmailTitle, unreadFromTitlePrefix, type Unread } f
 export type AwayMode = 'run' | 'sleep' | 'hibernate';
 
 export interface ServiceDefinition {
+  readonly account?: Account;
   /** Stable id: names the login partition (persist:service-<id>) and the saved state. */
   readonly id: string;
   readonly name: string;

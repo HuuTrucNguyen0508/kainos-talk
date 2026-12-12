@@ -644,9 +644,167 @@ let room = '';
 let otherRoom = '';
 let pcRoom = '';
 
+/** Real sessions and preloads. Serve the same local stand-in at each provider's normal origin. */
+async function withAccountsProfile(): Promise<void> {
+  const profile = mkdtempSync(join(tmpdir(), 'kainos-accounts-'));
+  const file = join(profile, 'kainos-state.json');
+  writeFileSync(file, JSON.stringify({ enabledServiceIds: [], dockAlwaysShown: true, theme: 'daylight' }));
+  bus!.setTrayHost(true);
+  const start = () => launch(profile, { args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND'] });
+  let app = await start();
+  const page = async (name: string) => {
+    const found = await poll(async () => app.windows().find((w) => w.url().endsWith('/renderer/' + name + '.html')), Boolean, 10000);
+    if (!found) throw new Error('Missing ' + name);
+    return found;
+  };
+  const fixtures = (ids: string[]) => app.evaluate(({ session }, ids) => {
+    for (const id of ids) {
+      const partition = session.fromPartition('persist:service-' + id);
+      partition.protocol.handle('https', () => new Response('<!doctype html><title>Fixture</title><div data-testid="navigation-link:inbox"><span data-testid="navigation-link:unread-count">7</span></div>', {
+        headers: { 'Content-Type': 'text/html' },
+      }));
+    }
+  }, ids);
+  const run = (id: string, code: string) => app.evaluate(({ session, webContents }, { id, code }) => {
+    const partition = session.fromPartition('persist:service-' + id);
+    const contents = webContents.getAllWebContents().find((wc) => wc.session === partition && wc.getURL().startsWith('https:'));
+    return contents?.executeJavaScript(code);
+  }, { id, code });
+  const clickMenu = async (dock: Page, id: string | null, label: string) => {
+    const count = (await menus(app)).length;
+    await dock.evaluate((id) => id ? window.kainos.openServiceMenu(id) : window.kainos.openBarMenu(), id);
+    await poll(() => menus(app), (items) => items.length > count, 5000);
+    if (!await clickMenuItem(app, label)) throw new Error('Missing ' + label);
+  };
+  const mail = 'proton-mail';
+  const write = (id: string, value: string) => run(id, `localStorage.account = "${value}"; document.cookie = "profile=${value}; Max-Age=3600"`);
+  const read = (id: string) => run(id, 'localStorage.account + "/" + document.cookie');
+  try {
+    await stubMenusAndDialogs(app);
+    const chooser = await page('apps');
+    await chooser.waitForSelector('.app');
+    check(await chooser.locator('[data-add]').count() === 5, 'only the five account providers offer another sign-in');
+    await chooser.locator('input[value="proton-mail"]').check();
+    await chooser.locator('input[value="discord"]').check();
+    const add = async (provider: string) => {
+      await chooser.locator(`[data-add="${provider}"]`).click();
+      const input = chooser.locator(`input[value^="${provider}-"]`).last();
+      await input.waitFor();
+      return input.inputValue();
+    };
+    await add(mail);
+    await chooser.getByRole('button', { name: 'Undo adding Proton Mail 2' }).click();
+    await chooser.locator('input[value^="proton-mail-"]').waitFor({ state: 'detached' });
+    const other = await add(mail);
+    const discord = await add('discord');
+    const gmail = await add('gmail');
+    const messenger = await add('messenger');
+    const whatsapp = await add('whatsapp');
+    const ids = [mail, other, 'discord', discord, gmail, messenger, whatsapp];
+    await fixtures(ids);
+    await chooser.locator('fieldset').evaluate((node) => node.scrollTop = 0);
+    await chooser.screenshot({ path: join(verify, 'accounts-choose.png') });
+    await chooser.locator('#save').click();
+    let dock = await page('index');
+    await dock.waitForSelector(`.tab[data-id="${other}"][data-status="ready"]`, { timeout: 10000 });
+    check(await activeTab(dock) === whatsapp, 'Save activates the newest account for normal sign-in');
+    const action = (id: string) => dock.locator(`.tab[data-id="${id}"]`);
+    await clickMenu(dock, null, 'Commands');
+    const commands = await page('panel');
+    await commands.locator('#search').fill('Proton Mail 2');
+    await commands.locator(`[data-id="app-${other}"]`).click();
+    check(await poll(() => activeTab(dock), (id) => id === other, 5000) === other, 'Commands opens the numbered tab');
+    await action(other).locator('.count').waitFor({ timeout: 7000 });
+    check(await action(other).locator('.count').textContent() === '7', 'the added Proton Mail tab reads its inbox counter through the provider preload');
+    check(await app.evaluate(({ session }, id) => session.fromPartition('persist:service-' + id).extensions.getAllExtensions().some((e) => e.name === 'Vencord Web'), discord), 'added Discord uses Vencord in its own session');
+    await app.evaluate(async ({ session, webContents }, id) => {
+      const partition = session.fromPartition('persist:service-' + id);
+      await webContents.getAllWebContents().find((wc) => wc.session === partition)!.loadURL('https://accounts.google.com/');
+    }, gmail);
+    check(await run(gmail, 'navigator.userAgent.includes("Firefox/")') === true, 'added Gmail uses the provider preload on its sign-in page');
+    await write(mail, 'first');
+    check(await read(other) === 'undefined/', 'same-origin second login starts empty');
+    await write(other, 'second');
+    check(await read(mail) === 'first/profile=first' && await read(other) === 'second/profile=second', 'simultaneous logins isolate cookies and local storage');
+    await run(other, 'new Notification("Fixture extra") && true');
+    check(await poll(async () => bus!.notifications.some((item) => item.summary === 'Proton Mail 2 · Fixture extra'), Boolean, 5000), 'desktop notifications identify the numbered login');
+    await clickMenu(dock, other, 'Mute notifications');
+    for (const id of [mail, other]) {
+      const shown = nextAppEvent<{ serviceId: string; muted: boolean }>(app, 'kainos-notification');
+      await run(id, 'new Notification("Fixture", {tag: "same"}) && true');
+      const event = await shown;
+      check(event.serviceId === id && event.muted === (id === other), 'mute applies only to the selected login', id === other ? 'second' : 'first');
+    }
+    await clickMenu(dock, other, 'Hibernate');
+    await dock.waitForSelector(`.tab[data-id="${other}"][data-status="hibernated"]`);
+    check(await run(other, '1') === undefined && await read(mail) === 'first/profile=first', 'hibernation leaves the first login running');
+    await action(other).click();
+    await dock.waitForSelector(`.tab[data-id="${other}"][data-status="ready"]`);
+    await screenshot(app, 'accounts-dock', { x: 0, y: 756, width: 1280, height: 64, scale: 1 });
+    await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().find((win) => win.contentView.children.length > 0)!.setContentSize(640, 480));
+    await action(mail).click();
+    await dock.waitForSelector('#dock[data-compact]');
+    const badge = await action(other).locator('.tile').evaluate((tile) => getComputedStyle(tile, '::after').content);
+    check(badge === '"2"', 'a collapsed tab keeps its account number');
+    await screenshot(app, 'accounts-compact', { x: 0, y: 416, width: 640, height: 64, scale: 1 });
+    await action(other).click();
+    await shutdown(app);
+
+    app = await start();
+    await stubMenusAndDialogs(app);
+    dock = await page('index');
+    await action(other).waitFor();
+    check(await activeTab(dock) === other && await action(other).getAttribute('data-muted') !== null, 'restart restores the active account and its own mute');
+    await fixtures(ids);
+    await app.evaluate(async ({ session, webContents }, ids) => {
+      for (const id of ids) {
+        const ses = session.fromPartition('persist:service-' + id);
+        await webContents.getAllWebContents().find((wc) => wc.session === ses)!.loadURL('https://mail.proton.me/');
+      }
+    }, [mail, other]);
+    check(await read(mail) === 'first/profile=first' && await read(other) === 'second/profile=second', 'both persisted logins return to the correct tabs after restart');
+    await clickMenu(dock, other, 'Sign out');
+    const after = await poll(() => read(other).catch(() => undefined), (value) => value === 'undefined/', 7000);
+    check(after === 'undefined/' && await read(mail) === 'first/profile=first', 'sign-out clears only that login');
+    await write(other, 'again');
+    await clickMenu(dock, null, 'Choose apps');
+    const manage = await page('apps');
+    await manage.waitForSelector('[data-add]');
+    await manage.screenshot({ path: join(verify, 'accounts-manage.png') });
+    const protectedBase = await manage.evaluate(() => window.kainosApps.remove('proton-mail'));
+    check(!protectedBase && await read(mail) === 'first/profile=first', 'the chooser cannot remove the original partition');
+    const remove = manage.getByRole('button', { name: 'Remove Proton Mail 2' });
+    await app.evaluate(({ dialog }) => {
+      const confirm = dialog.showMessageBox;
+      dialog.showMessageBox = (async () => {
+        dialog.showMessageBox = confirm;
+        return { response: 1, checkboxChecked: false };
+      }) as typeof dialog.showMessageBox;
+    });
+    await remove.click();
+    check(await read(other) === 'again/profile=again', 'cancelled removal keeps the account data');
+    await remove.click();
+    await remove.waitFor({ state: 'detached', timeout: 7000 });
+    const cookies = await app.evaluate(({ session }, id) => session.fromPartition('persist:service-' + id).cookies.get({}), other);
+    check((await boxes(app)).some((b) => b.message === 'Remove Proton Mail 2 from Kainos Talk?') && cookies.length === 0, 'removal confirms the numbered login and clears its cookies');
+    check(!readFileSync(file, 'utf8').includes(other) && await read(mail) === 'first/profile=first', 'removal forgets all references to that login and preserves its sibling');
+    await manage.locator('[data-add="proton-mail"]').click();
+    const replacement = await manage.locator('input[value^="proton-mail-"]').inputValue();
+    check(replacement !== other, 'adding the same account number cannot reopen a removed partition');
+    await manage.locator('#cancel').click();
+    await action(other).waitFor({ state: 'detached' });
+    check(await activeTab(dock) === 'discord', 'the next tab in dock order takes over', await activeTab(dock));
+    check(!readFileSync(file, 'utf8').includes(replacement), 'cancelled additions leave no saved login');
+  } finally {
+    await shutdown(app);
+    rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 async function main(): Promise<void> {
   mkdirSync(verify, { recursive: true });
   bus = await privateBus();
+  if (process.env.KAINOS_SMOKE_ONLY === 'accounts') return withAccountsProfile();
   // KAINOS_SMOKE_ONLY=background or self-healing runs just that section.
   if (process.env.KAINOS_SMOKE_ONLY === 'background') {
     await withBackgroundProfile();
@@ -681,6 +839,7 @@ async function main(): Promise<void> {
   } finally {
     rmSync(fresh, { recursive: true, force: true });
   }
+  await withAccountsProfile();
   await withSelfHealingProfile();
   await withBackgroundProfile();
   await withQuietProfile();

@@ -165,6 +165,7 @@ export type ServiceStatus =
 
 /** Everything the dock needs to draw one service. */
 export interface ServiceSnapshot {
+  readonly accountNumber?: number;
   readonly id: string;
   readonly name: string;
   readonly color: string;

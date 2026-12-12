@@ -63,7 +63,7 @@ export interface ServiceRuntime {
    * Stops the page, closes its popups, clears its login, cookies, storage and cache, then
    * restarts it. A hibernating service is wiped and stays asleep.
    */
-  signOut(): Promise<void>;
+  signOut(action?: 'remove'): Promise<void>;
   /**
    * Points the service at a new definition with the same id (Streamroom on another server). Its
    * rules apply at once; the page keeps what it shows until it loads again (restart, wake).
@@ -167,8 +167,11 @@ export function createServiceRuntime(initial: ServiceDefinition, options: Runtim
   const pagePreferences = (): Electron.WebPreferences => ({
     partition,
     preload: service.localPage ? join(options.localDir, `preload-${service.localPage}.cjs`) : options.preload,
-    // Tells the preload which service it is in (for its unread counter).
-    additionalArguments: [`--kainos-service=${service.id}`, ...(service.googleSignIn ? [`--kainos-firefox=${firefoxUserAgent(process.platform, new Date())}`] : [])],
+    additionalArguments: [
+      `--kainos-service=${service.account?.provider ?? service.id}`,
+      ...(service.account ? [`--kainos-account=${service.name}`] : []),
+      ...(service.googleSignIn ? [`--kainos-firefox=${firefoxUserAgent(process.platform, new Date())}`] : []),
+    ],
     contextIsolation: true,
     sandbox: true,
     nodeIntegration: false,
@@ -386,7 +389,7 @@ export function createServiceRuntime(initial: ServiceDefinition, options: Runtim
   /** Loads `url` (a website's start page by default) into the page there is. */
   const load = (url = service.url, keepBackoff = false) => {
     const contents = view?.webContents;
-    if (!contents) return;
+    if (!contents || wiping) return;
     if (recovery.startLoad({ url, keepBackoff })) {
       refreshUnread();
       options.onChange();
@@ -447,7 +450,7 @@ export function createServiceRuntime(initial: ServiceDefinition, options: Runtim
       recovery.dispose();
     },
     reload: (ignoreCache = false) => {
-      if (!view) return;
+      if (!view || wiping) return;
       if (recovery.status().kind !== 'ready') restart();
       else if (ignoreCache) view.webContents.reloadIgnoringCache();
       else view.webContents.reload();
@@ -477,7 +480,9 @@ export function createServiceRuntime(initial: ServiceDefinition, options: Runtim
       else if (view) load(url);
       else wake(url);
     },
-    async signOut() {
+    async signOut(action) {
+      if (wiping) throw new Error('Already signing out');
+      let removed = false;
       wiping = true;
       recovery.suspend();
       // Stop everything that could write the login back (unload handlers, timers, popups)
@@ -493,6 +498,7 @@ export function createServiceRuntime(initial: ServiceDefinition, options: Runtim
         await ses.clearStorageData();
         await ses.clearCache();
         await ses.clearAuthCache();
+        removed = action === 'remove';
       } finally {
         wiping = false;
         recovery.resume();
@@ -500,8 +506,10 @@ export function createServiceRuntime(initial: ServiceDefinition, options: Runtim
         afterWipe = undefined;
         // Even after a failed wipe, bring the service back rather than leave a blank page; a
         // service asked to wake or open a link during the wipe does so now, signed out.
-        if (view && (view === page || next)) load(next?.url);
-        else if (!view && next) wake(next.url);
+        if (!removed) {
+          if (view && (view === page || next)) load(next?.url);
+          else if (!view && next) wake(next.url);
+        }
       }
     },
     retarget(next) {

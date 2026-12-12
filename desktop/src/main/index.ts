@@ -5,7 +5,8 @@ import { basename, dirname, join, parse, relative, sep } from 'node:path';
 import { Channel, type CallStripState, parseDockIndex, parseDockSize, parseLampSpan, parseMenuPoint, type DockFrame, type DockSize, type LampSpan, type MenuPoint, type Snapshot } from '../shared/ipc.ts';
 import { parsePagePointer, type PagePointer } from '../shared/dock-edge.ts';
 import { moveService, successor, visibleServices } from '../shared/dock-order.ts';
-import { SERVICES, canHibernate, defaultAwayMode, findService, partitionFor, type AwayMode } from '../shared/services.ts';
+import { accountService, addToOrder, type Account } from '../shared/accounts.ts';
+import { SERVICES, canHibernate, defaultAwayMode, findService, partitionFor, type AwayMode, type ServiceDefinition } from '../shared/services.ts';
 import { NO_UNREAD, totalUnread, unreadLabel, windowTitle } from '../shared/unread.ts';
 import { markPng } from './app-icon.ts';
 import { DEFAULT_SIZE, MIN_SIZE, fitToDisplays, loadAppState, saveAppState, type AppState } from './app-state.ts';
@@ -209,11 +210,13 @@ async function start(): Promise<void> {
   /** Choose your apps, while it is open over the window. */
   let apps: AppsPage | undefined;
   // Before the service pages start loading, or Discord's first load runs without Vencord.
-  await startVencord({
+  const services = [...SERVICES, ...state.accounts.map(accountService)];
+  const prepareClients = (added: readonly ServiceDefinition[]) => startVencord({
     dir: join(app.getPath('userData'), 'vencord'),
     zip: app.isPackaged ? join(process.resourcesPath, 'vencord', 'extension-chrome.zip') : join(app.getAppPath(), 'vendor', 'vencord', 'extension-chrome.zip'),
-    services: SERVICES.filter((service) => service.clientMod === 'vencord'),
+    services: added.filter((service) => service.clientMod === 'vencord'),
   });
+  await prepareClients(services);
   // Desktop Vencord's themes folder: themes uploaded in the Discord tab follow their files there.
   const vencordThemes = mirrorVencordThemes(join(app.getPath('appData'), 'Vencord', 'themes'));
 
@@ -400,7 +403,7 @@ async function start(): Promise<void> {
     content: (tab) => panelContent(tab, {
       apps: state.serviceOrder.filter(isOn).map((id) => {
         const runtime = runtimeById(id)!;
-        return { id, name: runtime.service.name, unread: unreadLabel(runtime.unread()) };
+        return { id, name: runtime.service.name, icon: runtime.service.icon, unread: unreadLabel(runtime.unread()) };
       }),
       inbox: sms?.state(),
       clipboard: state.sendClipboard,
@@ -624,8 +627,8 @@ async function start(): Promise<void> {
   /** Pages made while the runtimes are being created; wired once everything they use exists. */
   let unwiredPages: WebContents[] | undefined = [];
   /** Streamroom points at the server chosen in its menu; the other services are as registered. */
-  const configured = (service: (typeof SERVICES)[number]) => (service.id === STREAMROOM_ID ? withServers(service, state.streamroom) : service);
-  const runtimes: ServiceRuntime[] = SERVICES.map((service) =>
+  const configured = (service: ServiceDefinition) => (service.id === STREAMROOM_ID ? withServers(service, state.streamroom) : service);
+  const makeRuntime = (service: ServiceDefinition) =>
     createServiceRuntime(configured(service), {
       userAgent: app.userAgentFallback,
       preload: join(__dirname, 'preload-service.cjs'),
@@ -648,8 +651,8 @@ async function start(): Promise<void> {
       },
       onViewClosed: (view) => win.contentView.removeChildView(view),
       openLink,
-    }),
-  );
+    });
+  const runtimes = services.map(makeRuntime);
   const runtimeById = (id: string) => runtimes.find((runtime) => runtime.service.id === id);
   // Desktop apps on a tab (Thunderbird): on Hyprland their own window sits over the tab.
   const hyprland = connectHyprland();
@@ -804,6 +807,7 @@ async function start(): Promise<void> {
       services: state.serviceOrder.filter(isOn).map(runtimeById).filter((runtime) => runtime !== undefined).map((runtime) => ({
         id: runtime.service.id,
         name: runtime.service.name,
+        ...(runtime.service.account && { accountNumber: runtime.service.account.number }),
         color: runtime.service.icon.color,
         lit: runtime.service.icon.lit ?? runtime.service.icon.color,
         glyph: runtime.service.icon.glyph,
@@ -1313,9 +1317,11 @@ async function start(): Promise<void> {
           about: service.about,
           icon: service.icon,
           on: isOn(service.id),
+          ...(service.account && { account: service.account }),
         })),
       }),
       onSave: chooseApps,
+      onRemove: removeAccount,
       onClose: () => {
         apps = undefined;
         render();
@@ -1329,10 +1335,21 @@ async function start(): Promise<void> {
    * Turns on the chosen services and off the rest. One turned off closes its page (and Texts
    * stops the phone sync); one turned on gets its tab back and wakes, unless it was hibernating.
    */
-  function chooseApps(ids: readonly string[]): void {
+  async function chooseApps(ids: readonly string[], added: readonly Account[]): Promise<void> {
+    const additions = added.map(accountService);
+    if (additions.some((service) => service.clientMod)) await prepareClients(additions);
+    if (win.isDestroyed()) return;
+    // Create sleeping runtimes before publishing their ids. Wake only after the state is saved.
+    runtimes.push(...additions.map(makeRuntime));
+    const accounts = [...state.accounts, ...added];
+    let serviceOrder = state.serviceOrder;
+    for (const account of added) serviceOrder = addToOrder(serviceOrder, accounts, account);
     const turnedOn = ids.filter((id) => !isOn(id));
     const turnedOff = state.enabledServiceIds.filter((id) => !ids.includes(id));
-    updateState({ enabledServiceIds: [...ids], welcomed: true, hiddenServiceIds: state.hiddenServiceIds.filter((id) => !turnedOn.includes(id)) }, 0);
+    const hidden = state.hiddenServiceIds.filter((id) => !turnedOn.includes(id));
+    // If only hidden tabs were left on, restore the first one.
+    const hiddenServiceIds = ids.every((id) => hidden.includes(id)) ? hidden.filter((id) => id !== ids[0]) : hidden;
+    updateState({ accounts, serviceOrder, enabledServiceIds: [...ids], welcomed: true, hiddenServiceIds }, 0);
     for (const id of turnedOff) {
       catchUp.clear(id);
       runtimeById(id)?.hibernate();
@@ -1340,8 +1357,10 @@ async function start(): Promise<void> {
     if (turnedOff.includes('inbox')) void stopSms();
     void (async () => {
       if (turnedOn.includes('inbox')) await startSms().catch((error: unknown) => console.warn('Could not start the phone sync:', error));
-      for (const id of turnedOn) if (!state.hibernatedServiceIds.includes(id)) runtimeById(id)?.wake();
-      if (!dockTabs().includes(state.activeServiceId)) {
+      for (const id of turnedOn) if (isOn(id) && !state.hibernatedServiceIds.includes(id)) runtimeById(id)?.wake();
+      const lastAdded = added.at(-1);
+      if (lastAdded && isOn(lastAdded.id)) activate(lastAdded.id);
+      else if (!dockTabs().includes(state.activeServiceId)) {
         const tabs = dockTabs();
         const next = tabs.find((id) => !state.hibernatedServiceIds.includes(id)) ?? tabs[0];
         if (next) activate(next);
@@ -1350,6 +1369,55 @@ async function start(): Promise<void> {
       // After render, which turns a desktop app on; one still off does not start.
       for (const id of turnedOn) natives.get(id)?.startInBackground();
     })();
+  }
+
+  async function removeAccount(id: string): Promise<boolean> {
+    const runtime = runtimeById(id);
+    if (!runtime?.service.account) return false;
+    const { name } = runtime.service;
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'warning',
+      buttons: ['Remove account', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+      message: `Remove ${name} from Kainos Talk?`,
+      detail: 'This immediately closes this tab and clears its sign-in and local site data. Your other logins and your account with the service stay intact.',
+    });
+    if (response !== 0 || win.isDestroyed()) return false;
+    try {
+      await runtime.signOut('remove');
+    } catch (error) {
+      await dialog.showMessageBox(win, {
+        type: 'error',
+        message: `Could not remove ${name}`,
+        detail: `The tab is still available. Some site data may remain. Try removing it again.\n\n${String(error)}`,
+      });
+      return false;
+    }
+    if (win.isDestroyed()) return false;
+    runtime.hibernate();
+    runtime.dispose();
+    catchUp.clear(id);
+    const next = state.activeServiceId === id ? handOver(id) : state.activeServiceId;
+    const without = (ids: readonly string[]) => ids.filter((other) => other !== id);
+    const enabledServiceIds = without(state.enabledServiceIds);
+    const activeServiceId = next ?? enabledServiceIds[0] ?? '';
+    const awayModes = { ...state.awayModes };
+    delete awayModes[id];
+    updateState({
+      accounts: state.accounts.filter((account) => account.id !== id),
+      serviceOrder: without(state.serviceOrder),
+      enabledServiceIds,
+      activeServiceId,
+      mutedServiceIds: without(state.mutedServiceIds),
+      hiddenServiceIds: without(state.hiddenServiceIds).filter((other) => other !== activeServiceId),
+      hibernatedServiceIds: without(state.hibernatedServiceIds),
+      awayModes,
+    }, 0);
+    runtimes.splice(runtimes.indexOf(runtime), 1);
+    wake(activeServiceId);
+    render();
+    return true;
   }
 
   /** The open Add an address window, themed like Kainos' other pages. */
@@ -1786,7 +1854,7 @@ async function start(): Promise<void> {
   ipcMain.handle(Channel.getTheme, (event) => (themedPages().includes(event.sender) ? state.theme : undefined));
   const onDock = (channel: string, act: (runtime: ServiceRuntime, extra: unknown) => void) =>
     ipcMain.on(channel, (event, id: unknown, extra: unknown) => {
-      const runtime = fromDock(event) && findService(id) ? runtimeById(id as string) : undefined;
+      const runtime = fromDock(event) && typeof id === 'string' && isOn(id) ? runtimeById(id) : undefined;
       if (runtime) act(runtime, extra);
     });
   onDock(Channel.activate, (runtime) => activate(runtime.service.id));

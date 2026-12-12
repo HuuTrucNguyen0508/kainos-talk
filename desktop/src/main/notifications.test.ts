@@ -55,6 +55,7 @@ function harness() {
       dismiss: () => natives.at(-1).close(), release, requests, natives, emitted, mute: () => muted = true, destroy: () => destroyed = true,
       handled: () => handling, setQuiet: (on) => quiet = on ? { user: { kind: 'manual' }, sharing: false } : undefined, ring: (on) => ringing = on };
   })()`, {
+    process: { argv: [] },
     EventTarget, Event, URL, queueMicrotask, setTimeout, performance, Response, Uint8Array, Buffer, AbortSignal,
     window: { Notification: { permission: 'granted' } }, location: { href: 'https://example.org/' },
     Channel: { notificationShow:'show', notificationClick:'click', notificationClose:'close' },

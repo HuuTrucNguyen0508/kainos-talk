@@ -1,3 +1,4 @@
+import { addToOrder, isAccountProvider } from '../shared/accounts.ts';
 import type { AppChoice, AppsApi, AppsChoices } from '../shared/apps.ts';
 import './apps.css';
 
@@ -27,6 +28,10 @@ function tile(service: AppChoice): HTMLSpanElement {
   path.setAttribute('d', service.icon.glyph);
   svg.append(path);
   node.append(svg);
+  if (service.account) {
+    node.dataset.account = String(service.account.number);
+    node.setAttribute('aria-hidden', 'true');
+  }
   return node;
 }
 
@@ -54,25 +59,51 @@ function update(): void {
   if (choices.firstRun) save.textContent = on.length === 0 ? 'Start' : on.length === 1 ? 'Start with 1 app' : `Start with ${on.length} apps`;
 }
 
+function selectedRows(): AppChoice[] {
+  const checked = new Set(chosen().map(({ id }) => id));
+  return choices.services.map((service) => ({ ...service, on: checked.has(service.id) }));
+}
+
+async function editAccount(service: AppChoice): Promise<void> {
+  const { id, account } = service;
+  if (!account) {
+    const draft = await window.kainosApps.add(id);
+    if (!draft?.account) return;
+    const rows = selectedRows();
+    const order = addToOrder(rows.map((row) => row.id), rows.flatMap((row) => row.account ?? []), draft.account);
+    choices = { ...choices, services: rows.toSpliced(order.indexOf(draft.id), 0, draft) };
+    render();
+    list.querySelector<HTMLInputElement>(`input[value="${draft.id}"]`)?.focus();
+    status.textContent = `${draft.name} added. Sign in when its tab opens.`;
+    return;
+  }
+  const saved = await window.kainosApps.remove(id);
+  if (!saved) return;
+  choices = { firstRun: saved.firstRun, services: selectedRows().filter((row) => row.id !== id) };
+  render();
+  list.querySelector<HTMLButtonElement>(`[data-add="${account.provider}"]`)?.focus();
+}
+
 function render(): void {
   if (!choices.firstRun) {
     document.title = 'Your apps';
     document.querySelector('#title')!.textContent = 'Your apps';
-    document.querySelector('#lead')!.textContent = 'Switch apps on or off. One you switch off closes and stops notifying; its login stays, so switching it back on finds you signed in.';
+    document.querySelector('#lead')!.textContent = 'Add an account to sign in on a separate tab. Switching a tab off stops notifications and keeps its login.';
   }
   cancel.hidden = choices.firstRun;
   list.replaceChildren(
     ...choices.services.map((service) => {
       const row = document.createElement('li');
       const label = document.createElement('label');
-      label.className = 'app';
+      row.className = 'app';
+      const { draft } = service;
       const text = document.createElement('span');
       const name = document.createElement('span');
       name.className = 'name';
       name.textContent = service.name;
       const about = document.createElement('span');
       about.className = 'about';
-      about.textContent = service.about;
+      about.textContent = draft ? 'New tab. Sign in when it opens.' : service.account ? 'Separate login and notifications.' : service.about;
       about.id = `about-${service.id}`;
       text.append(name, document.createElement('br'), about);
       const input = document.createElement('input');
@@ -81,9 +112,20 @@ function render(): void {
       input.setAttribute('role', 'switch');
       input.value = service.id;
       input.checked = service.on;
+      input.setAttribute('aria-label', service.name);
       input.setAttribute('aria-describedby', about.id);
       label.append(tile(service), text, input);
       row.append(label);
+      if (service.account || isAccountProvider(service.id)) {
+        const action = document.createElement('button');
+        action.type = 'button';
+        action.className = 'account-action';
+        action.textContent = draft ? 'Undo' : service.account ? 'Remove…' : '+ Account';
+        action.setAttribute('aria-label', draft ? `Undo adding ${service.name}` : service.account ? `Remove ${service.name}` : `Add ${service.name} account`);
+        if (!service.account) action.dataset.add = service.id;
+        action.addEventListener('click', () => void editAccount(service));
+        row.append(action);
+      }
       return row;
     }),
   );
