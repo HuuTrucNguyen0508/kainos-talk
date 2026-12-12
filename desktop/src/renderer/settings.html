@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Kainos Talk — Settings</title>
+  <link rel="stylesheet" href="settings.css" />
+  <script src="settings.js" defer></script>
+</head>
+<body>
+  <aside>
+    <h1>Settings</h1>
+    <nav role="tablist" aria-label="Settings" aria-orientation="vertical">
+      <button role="tab" id="tab-general" tabindex="0" aria-controls="general" aria-selected="true">General</button>
+      <button role="tab" id="tab-alerts" tabindex="-1" aria-controls="alerts" aria-selected="false">Notifications</button>
+      <button role="tab" id="tab-phone" tabindex="-1" aria-controls="phone" aria-selected="false">Phone</button>
+      <button role="tab" id="tab-shortcuts" tabindex="-1" aria-controls="shortcuts" aria-selected="false">Shortcuts</button>
+    </nav>
+    <p>Changes apply right away.</p>
+  </aside>
+  <main>
+    <section id="general" role="tabpanel" aria-labelledby="tab-general">
+      <h2>Appearance</h2>
+      <fieldset id="themes" aria-label="Color theme"></fieldset>
+      <label class="row"><span>Always show the dock<small>Keep the dock visible below your apps.</small></span><input id="dock" type="checkbox" role="switch" /></label>
+      <label class="row"><span>Reduce motion<small id="motion-detail">Skip animations in Kainos Talk.</small></span><input id="reducedMotion" type="checkbox" role="switch" /></label>
+      <h2>Apps and accounts</h2>
+      <div class="row"><span>Choose apps<small id="app-summary"></small></span><button id="manage">Manage…</button></div>
+      <label class="row"><span>Start at login<small>Open Kainos Talk when you sign in.</small></span><input id="login" type="checkbox" role="switch" /></label>
+    </section>
+    <section id="alerts" role="tabpanel" aria-labelledby="tab-alerts" hidden>
+      <h2>Quiet</h2>
+      <p>Hold notifications until Quiet ends. Calls still ring.</p>
+      <div class="row"><span id="quiet-label" role="status"></span><select id="quiet" aria-label="Quiet">
+        <option value="0">Off</option>
+        <option value="30">For 30 minutes</option>
+        <option value="60">For 1 hour</option>
+        <option value="manual">Until I turn it off</option>
+      </select></div>
+      <div class="row"><span>Catch up<small>Held notifications clear when you quit.</small></span><button id="catch-up">Open list</button></div>
+      <h2>App notifications</h2>
+      <p>Turn off an app here to mute it and remove it from Catch up.</p>
+      <div id="notifications"></div>
+    </section>
+    <section id="phone" role="tabpanel" aria-labelledby="tab-phone" hidden>
+      <h2>Phone</h2>
+      <div class="row"><span id="phone-name"></span><button id="controls"></button></div>
+      <label class="row"><span>Copy from PC to phone<small>Automatically send newly copied text, including sensitive text, while connected. Off for each new pairing.</small></span><input id="clipboard" type="checkbox" role="switch" /></label>
+      <div class="row"><span>Files from your phone<small id="folder-name"></small></span><button id="folder">Change folder…</button></div>
+    </section>
+    <section id="shortcuts" role="tabpanel" aria-labelledby="tab-shortcuts" hidden>
+      <h2>In Kainos Talk</h2>
+      <dl>
+        <div class="row"><dt>Search across apps</dt><dd><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>F</kbd></dd></div>
+        <div class="row"><dt>Commands</dt><dd><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd></dd></div>
+        <div class="row"><dt>Settings</dt><dd><kbd>Ctrl</kbd> + <kbd>,</kbd></dd></div>
+        <div class="row"><dt>Next unread app</dt><dd><kbd>Ctrl</kbd> + <kbd>J</kbd></dd></div>
+        <div class="row"><dt>Previous app</dt><dd><kbd>Ctrl</kbd> + <kbd>Tab</kbd></dd></div>
+      </dl>
+      <h2>Outside the window</h2>
+      <label class="row" id="global"><span>Global shortcuts<small>Ctrl+Alt+P for Commands and Ctrl+Alt+J for next unread.</small></span><input id="keys" type="checkbox" role="switch" /></label>
+      <p id="bindings">You can also assign these commands in your desktop settings.</p>
+      <code>kainos-talk --commands</code>
+      <code>kainos-talk --next-unread</code>
+    </section>
+  </main>
+</body>
+</html>

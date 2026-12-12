@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron';
+import { SettingsChannel } from '../shared/settings.ts';
 import { Channel } from '../shared/ipc.ts';
 import { parseThemeChoice } from '../shared/theme.ts';
 
@@ -8,10 +9,12 @@ import { parseThemeChoice } from '../shared/theme.ts';
  * or dark setting. The dock and the Texts page run it; service pages are never themed.
  */
 export function followTheme(): void {
+  let reduced = false;
   let choice = parseThemeChoice(undefined);
   const apply = () => {
     const root = document.documentElement;
     if (!root) return;
+    root.toggleAttribute('data-reduce-motion', reduced);
     if (choice === 'system') root.removeAttribute('data-theme');
     else root.setAttribute('data-theme', choice);
   };
@@ -21,6 +24,17 @@ export function followTheme(): void {
   };
   // The preload can run before the root element exists; it gets the attribute once it does.
   document.addEventListener('readystatechange', apply, { once: true });
-  ipcRenderer.on(Channel.theme, (_event, raw: unknown) => set(raw));
-  void ipcRenderer.invoke(Channel.getTheme).then(set);
+  function follow(channel: string, initial: string, update: (value: unknown) => void): void {
+    let changed = false;
+    ipcRenderer.on(channel, (_event, value: unknown) => {
+      changed = true;
+      update(value);
+    });
+    void ipcRenderer.invoke(initial).then((value) => { if (!changed) update(value); });
+  }
+  follow(Channel.theme, Channel.getTheme, set);
+  follow(SettingsChannel.motion, SettingsChannel.getMotion, (value) => {
+    reduced = value === true;
+    apply();
+  });
 }

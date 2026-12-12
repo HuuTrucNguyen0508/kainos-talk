@@ -1,3 +1,4 @@
+import { pictureComposer } from './inbox-picture.ts';
 import { CONTACTS_NOT_ALLOWED, MAX_SMS_TEXT, imageUrl, isPhoneNumber, mayHaveSent, type SmsApi, type SmsState } from '../shared/sms.ts';
 import type { CallEntry, Contact, SyncConversation, SyncMessage } from '../shared/sync-protocol.ts';
 import { callLabel, caller, clock, matchingCalls, timeline } from './calls.ts';
@@ -12,6 +13,7 @@ declare global {
 }
 
 const api = window.kainosSms;
+const mms = pictureComposer(api);
 const root = document.getElementById('app') as HTMLElement;
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text?: string): HTMLElementTagNameMap[K] {
@@ -47,6 +49,7 @@ const ICON = {
   search: ['M15 15l5 5', 'M10.5 4.5a6 6 0 1 1 0 12 6 6 0 0 1 0-12z'],
   compose: ['M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17z', 'M13.5 8.5l3 3'],
   send: ['M20.5 3.5L3.5 10.3l6.6 3.1 3.1 6.6z', 'M10.1 13.4l4.3-4.2'],
+  photo: ['M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z', 'M3 16l5-5 5 5 3-3 5 5', 'M15 8.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0z'],
   phone: ['M8 3h8a1.5 1.5 0 0 1 1.5 1.5v15A1.5 1.5 0 0 1 16 21H8a1.5 1.5 0 0 1-1.5-1.5v-15A1.5 1.5 0 0 1 8 3z', 'M11 18h2'],
   copy: ['M9.5 8.5H18A1.5 1.5 0 0 1 19.5 10v8.5A1.5 1.5 0 0 1 18 20H9.5A1.5 1.5 0 0 1 8 18.5V10a1.5 1.5 0 0 1 1.5-1.5z', 'M5 15V5.5A1.5 1.5 0 0 1 6.5 4H15'],
   check: ['M5 12.5l4.5 4.5L19 7.5'],
@@ -922,6 +925,14 @@ function callBlocked(s: SmsState): string | undefined {
   return undefined;
 }
 
+function addPicture(): HTMLButtonElement {
+  const attach = button('quiet attach');
+  attach.title = 'Add a picture';
+  attach.setAttribute('aria-label', attach.title);
+  attach.append(icon(ICON.photo));
+  return attach;
+}
+
 /** Nothing open: the middle pane is the new-text form, ready to type into. */
 function renderNewText(s: SmsState, middle: HTMLElement): void {
   if (middle.dataset.key !== NEW_TEXT) {
@@ -954,7 +965,9 @@ function renderNewText(s: SmsState, middle: HTMLElement): void {
     send.type = 'submit';
     send.append(icon(ICON.send), el('span', '', 'Send'));
     const footer = el('footer');
-    footer.append(send, el('p', 'composer-note'));
+    const attach = addPicture();
+    mms.bind(form, attach, () => ({ key: null, number: to.value, name: '' }));
+    footer.append(attach, send, el('p', 'composer-note'));
     form.append(el('h1', '', 'New text'), lead, picker.labelRow, picker.field, picker.hint, bodyLabel, body, footer);
     to.addEventListener('input', () => {
       if (!newTextProblem) return;
@@ -1004,6 +1017,7 @@ function renderNewText(s: SmsState, middle: HTMLElement): void {
   }
   pickers.get(to)?.update(s);
   const connected = s.phone?.connected === true;
+  middle.querySelector<HTMLButtonElement>('.attach')!.hidden = !s.phone?.canSendPicture;
   send.disabled = !connected || s.newText.sending;
   send.lastElementChild!.textContent = s.newText.sending ? 'Sending…' : 'Send';
   note.toggleAttribute('data-failed', Boolean(newTextProblem ?? s.newText.failure));
@@ -1070,6 +1084,7 @@ function renderThread(s: SmsState, middle: HTMLElement): void {
   const signature = JSON.stringify([
     { ...conversation, unread: 0 },
     s.sending.includes(conversation.key),
+    s.phone?.canSendPicture,
     s.failures[conversation.key] ?? null,
     s.returned[conversation.key]?.id ?? null,
     s.sentAfterAll[conversation.key] ?? null,
@@ -1145,6 +1160,13 @@ function renderThread(s: SmsState, middle: HTMLElement): void {
   const composer = composerFor(s, conversation, textarea);
   const previousScroll = sameThread ? middle.querySelector('.bubbles') : null;
   const atBottom = !previousScroll || previousScroll.scrollHeight - previousScroll.scrollTop - previousScroll.clientHeight < 40;
+  if (previousScroll && atBottom && !pendingJump) {
+    const last = previousScroll.querySelector<HTMLElement>('.bubble:last-of-type')?.dataset.messageId;
+    const newest = bubbles.querySelector<HTMLElement>('.bubble:last-of-type');
+    if (last && newest && newest.dataset.messageId !== last && conversation.messages.at(-2)?.id === last) {
+      newest.dataset.arrived = '';
+    }
+  }
   const thread = el('div', 'thread');
   thread.append(head, bubbles, composer);
   middle.replaceChildren(thread);
@@ -1220,7 +1242,11 @@ function composerFor(s: SmsState, conversation: SyncConversation, existing: HTML
   const field = el('div', 'field');
   field.append(textarea);
   form.toggleAttribute('data-off', textarea.disabled);
-  form.append(field, send);
+  const attach = addPicture();
+  attach.hidden = !s.phone?.canSendPicture || !conversation.pictureTo;
+  mms.bind(form, attach, () => conversation.pictureTo
+    ? { key: conversation.key, number: conversation.pictureTo, name: conversation.title } : undefined);
+  form.append(attach, field, send);
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     const text = textarea.value.trim();
@@ -1295,6 +1321,7 @@ let shown = false;
 
 function render(s: SmsState): void {
   state = s;
+  mms.update(s);
   replyPending = false;
   const total = s.conversations.reduce((sum, c) => sum + c.unread, 0);
   // The dock reads the unread count from this title, as for every other service, hidden or not.
@@ -1328,7 +1355,7 @@ api.onShown((now) => {
 });
 api.onState(render);
 // A desktop notification was clicked: show that conversation, in its list.
-api.onOpenKey((key) => open(key));
+api.onOpenKey((key, messageId) => open(key, false, messageId));
 // A missed-call notification was clicked: show the Calls list.
 api.onOpenCalls(() => {
   tab = 'calls';

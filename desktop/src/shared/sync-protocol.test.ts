@@ -152,7 +152,7 @@ test('protocol 7 frames: the phone\'s parse exactly, and the PC builds its own e
       assert.equal(JSON.stringify(ring), v.frame);
     }
   }
-  assert.deepEqual(PC_CAPS, ['battery', 'ring', 'files', 'contacts']);
+  assert.deepEqual(PC_CAPS, ['battery', 'ring', 'files', 'contacts', 'sendPicture']);
 });
 
 test('protocol 7 frames that fail their checks are refused', () => {
@@ -247,4 +247,13 @@ test('contacts frames that fail their checks are refused', () => {
   assert.equal(parsePhoneFrame(result({ contacts: [{ ...contact, numbers: [{ number: '123', label: 7 }] }] })), undefined, 'a label that is not text');
   assert.equal(parseContactsRequest(`{"t":"findContacts","id":"c1","query":"${'q'.repeat(100)}"}`)?.t, 'findContacts', 'the longest query');
   assert.equal(parsePhoneFrame('{"t":"findContacts","id":"c1","query":"mar"}'), undefined, 'the phone never sends findContacts');
+});
+
+test('picture results match Android, reject contradictory statuses and require a unique request id', () => {
+  const { request, sent, unknown } = JSON.parse(readFileSync(new URL('../../../protocol/picture-messaging.json', import.meta.url), 'utf8'));
+  for (const result of [sent, unknown]) assert.deepEqual(parsePhoneFrame(JSON.stringify(result)), result);
+  for (const frame of [request, { ...sent, id: '' }, { ...sent, status: 'failed' }, { ...sent, error: 'failed' },
+    { ...unknown, error: '' }, { ...unknown, error: 'x'.repeat(201) }, { ...sent, status: 'delivered' }]) {
+    assert.equal(parsePhoneFrame(JSON.stringify(frame)), undefined);
+  }
 });

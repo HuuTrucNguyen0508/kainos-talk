@@ -41,6 +41,7 @@ class SmsInboxMmsTest {
 
     @Before
     fun setUp() {
+        Provider.recipientIds = "1"
         Provider.imageReady = true
         Provider.addressState = "ready"
         Provider.partsUnavailable = false
@@ -54,6 +55,16 @@ class SmsInboxMmsTest {
 
     @After
     fun tearDown() = scope.cancel()
+
+    @Test fun onlyOneFullyResolvedRecipientCanReceiveAPicture() {
+        val inbox = SmsInbox(ApplicationProvider.getApplicationContext(), scope)
+        assertEquals("+33612345678", inbox.pictureAddressOf("sms|t:5"))
+        for (ids in listOf("", "1 2", "1 99")) {
+            Provider.recipientIds = ids
+            assertEquals(null, inbox.pictureAddressOf("sms|t:5"))
+        }
+        assertEquals(null, inbox.pictureAddressOf("notice"))
+    }
 
     @Test
     fun unchangedMmsAreNotQueriedAgain() = runBlocking {
@@ -171,8 +182,8 @@ class SmsInboxMmsTest {
             if (partsUnavailable && uri.authority == "mms" && path == listOf("part") && selectionArgs?.single() == "1") return null
             val rows: List<Map<String, Any?>> = when {
                 uri.authority == "sms" -> emptyList()
-                uri.authority == "mms-sms" && path == listOf("canonical-addresses") -> listOf(mapOf("_id" to 1L, "address" to "+33612345678"))
-                uri.authority == "mms-sms" && path == listOf("conversations") -> listOf(mapOf("_id" to 5L, "recipient_ids" to "1"))
+                uri.authority == "mms-sms" && path == listOf("canonical-addresses") -> listOf(mapOf("_id" to 1L, "address" to "+33612345678"), mapOf("_id" to 2L, "address" to "+44612345678"))
+                uri.authority == "mms-sms" && path == listOf("conversations") -> listOf(mapOf("_id" to 5L, "recipient_ids" to recipientIds))
                 uri.authority == "mms" && path.isEmpty() -> MMS.map { (id, box, date) -> mapOf("_id" to id, "thread_id" to 5L, "date" to date, "msg_box" to box, "read" to 1) }
                 uri.authority == "mms" && path.getOrNull(1) == "addr" -> {
                     addressQueries.incrementAndGet()
@@ -205,6 +216,7 @@ class SmsInboxMmsTest {
         override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
 
         companion object {
+            var recipientIds = "1"
             @Volatile var imageReady = true
             @Volatile var addressState = "ready"
             @Volatile var partsUnavailable = false

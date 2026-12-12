@@ -1,0 +1,79 @@
+@import './tokens.css';
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  height: 100vh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  font: 16px/1.35 'Atkinson Hyperlegible', sans-serif;
+  color: var(--ink);
+  background: var(--rail);
+}
+header { padding: 18px 20px 14px; }
+label {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 0 14px;
+  border: 1px solid var(--outline);
+  border-radius: 12px;
+  color: var(--accent);
+  background: var(--surface);
+}
+label:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+input {
+  min-width: 0;
+  flex: 1;
+  padding: 12px 0;
+  font: inherit;
+  font-size: 19px;
+  color: var(--ink);
+  outline: none;
+  border: none;
+  background: none;
+}
+input::-webkit-search-cancel-button {
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  cursor: pointer;
+  background: linear-gradient(45deg, transparent 45%, var(--accent) 45% 55%, transparent 55%),
+              linear-gradient(-45deg, transparent 45%, var(--accent) 45% 55%, transparent 55%);
+}
+input::placeholder { color: var(--ink-soft); }
+p, small, footer { font-size: 14px; color: var(--ink-soft); }
+p { margin: 10px 0 0; }
+main { overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--outline) transparent; }
+main p { margin: 10px 22px; }
+h2 { margin: 0; padding: 6px 21px; font-size: 15px; color: var(--accent); overflow-wrap: anywhere; }
+h2:not(:first-child) { margin-top: 12px; }
+button, .source {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  width: 100%;
+  padding: 11px 22px;
+  font: inherit;
+  text-align: left;
+  border: 0;
+  color: inherit;
+  background: var(--surface);
+}
+button { cursor: pointer; }
+button + button, .source + .source { border-top: 1px solid var(--rail-edge); }
+button:hover, button:focus-visible, body:has(input:focus) button.first { background: var(--well); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+button:focus-visible, body:has(input:focus) button.first { box-shadow: inset 4px 0 var(--accent); }
+button > span, .source > span { flex: 1; overflow-wrap: anywhere; min-width: 0; }
+button > span { font-weight: bold; }
+button > b { color: var(--accent); font-size: 15px; }
+small { display: block; font-weight: normal; }
+button small { margin-top: 3px; font-size: 15px; }
+mark { color: var(--accent-ink); background: var(--accent); border-radius: 3px; }
+footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; padding: 10px 20px; }
+@media (max-width: 420px) {
+  input { font-size: 16px; }
+  footer { font-size: 13px; }
+  header { padding: 12px; }
+}

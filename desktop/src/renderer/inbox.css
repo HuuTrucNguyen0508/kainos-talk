@@ -1109,3 +1109,114 @@ mark.match {
     opacity: 0.45;
   }
 }
+
+.composer:has(.attach:not([hidden])) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.field textarea {
+  min-width: 0;
+}
+.attach:not([hidden]) {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  color: var(--accent);
+}
+.attach svg.ic {
+  width: 22px;
+  height: 22px;
+}
+.mms {
+  width: min(460px, 95vw);
+  max-height: 95vh;
+  padding: 22px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-float);
+}
+.mms[open] {
+  display: grid;
+  gap: 12px;
+}
+.mms::backdrop {
+  background: var(--scrim);
+}
+.mms h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 21px;
+}
+.mms input:read-only {
+  margin-top: -10px;
+  padding: 0;
+  min-height: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
+}
+.mms canvas {
+  width: 100%;
+  height: clamp(110px, 34vh, 360px);
+  border-radius: 12px;
+  background: var(--rail);
+  object-fit: contain;
+}
+.mms textarea {
+  resize: vertical;
+}
+.mms p {
+  font-size: 14px;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+.mms .mms-problem {
+  color: var(--alert);
+}
+.mms footer,
+.mms-notice {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  align-items: center;
+}
+.mms footer button {
+  min-height: 44px;
+  border-radius: 12px;
+}
+.mms footer button:not(.quiet) {
+  padding: 0 18px;
+  font-weight: 700;
+  border: 0;
+  color: var(--accent-ink);
+  background: var(--accent);
+}
+.mms footer button:disabled {
+  color: var(--ink-soft);
+  background: var(--raised);
+  cursor: default;
+}
+.mms-notice {
+  position: fixed;
+  inset: 12px 0 auto;
+  width: fit-content;
+  max-width: 95vw;
+  margin: auto;
+  padding: 10px 12px 10px 18px;
+  border: 1px solid var(--outline);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+  z-index: 3;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .bubble[data-arrived], .mms[open] { animation: arrive 165ms cubic-bezier(.15,.8,.25,1); }
+  @keyframes arrive {
+    from { transform: translateY(6px); opacity: .6; }
+  }
+}

@@ -1,11 +1,11 @@
-import { findService } from '../shared/services.ts';
+import type { ServiceIcon } from '../shared/services.ts';
 import type { SmsState } from '../shared/sms.ts';
 import type { PanelTab } from '../shared/panel.ts';
 import type { CatchUp, Destination } from './catch-up.ts';
 import type { Action, PanelContent } from './panel.ts';
 
 export interface Controls {
-  apps: readonly { id: string; name: string; unread: string }[];
+  apps: readonly { id: string; name: string; icon: ServiceIcon; unread: string }[];
   inbox: SmsState | undefined;
   clipboard: boolean;
   keys: boolean | undefined;
@@ -15,6 +15,8 @@ export interface Controls {
   open(to: Destination): void;
   next(): void;
   choose(): void;
+  settings(): void;
+  search(): void;
   show(tab: PanelTab): void;
   send(): void;
   browse(): void;
@@ -36,7 +38,7 @@ function caughtUp(c: Controls): PanelContent {
     return {
       id: 'held-' + id, label, badge: String(count),
       icon: to.kind === 'service' ? 'app' : to.kind,
-      ...(to.kind === 'service' && service && { brand: findService(service.id)!.icon }),
+      ...(to.kind === 'service' && service && { brand: service.icon }),
       detail: thread ? 'Open conversation' : to.kind === 'calls' ? 'Open call history' : 'Open ' + label,
       run() {
         c.catchUp.dismiss(id);
@@ -90,8 +92,8 @@ export function panelContent(tab: PanelTab, c: Controls): PanelContent {
       ],
     };
   }
-  const rows: Action[] = c.apps.map(({ id, name, unread }) => ({
-    id: 'app-' + id, icon: 'app', brand: findService(id)!.icon, label: name, badge: unread, run: () => c.open({ kind: 'service', service: id }),
+  const rows: Action[] = c.apps.map(({ id, name, icon, unread }) => ({
+    id: 'app-' + id, icon: 'app', brand: icon, label: name, badge: unread, run: () => c.open({ kind: 'service', service: id }),
   }));
   const recent: Action[] = phone ? (c.inbox?.conversations ?? []).slice(0, 50).map(({ key, title }) => ({
     id: 'thread-' + key, icon: 'text', label: title, detail: 'Open conversation', searchOnly: true,
@@ -102,6 +104,8 @@ export function panelContent(tab: PanelTab, c: Controls): PanelContent {
     rows: [
       { id: 'next', icon: 'next', label: 'Open next unread', disabled: !c.hasUnread, badge: 'Ctrl+J', run: c.next },
       { id: 'catch-up', icon: 'quiet', label: 'Catch up', badge: count ? String(count) : '', stay: true, run: () => c.show('catch-up') },
+      { id: 'search', icon: 'search', label: 'Search across apps', badge: 'Ctrl+Shift+F', run: c.search },
+      { id: 'settings', icon: 'settings', label: 'Settings', badge: 'Ctrl+,', run: c.settings },
       ...rows,
       ...recent,
       ...(phone ? [{ id: 'phone', icon: 'phone' as const, label: 'Phone controls', detail: phone.name.slice(0, 60), stay: true, run: () => c.show('phone') }, ...shared] : texts ? [link] : []),

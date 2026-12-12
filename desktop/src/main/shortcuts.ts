@@ -13,6 +13,8 @@ export interface KeyInput {
 
 export type Shortcut =
   | { readonly kind: 'commands' }
+  | { readonly kind: 'settings' }
+  | { readonly kind: 'search' }
   /** Ctrl+1..9 (Cmd on macOS): the tab in that place in the dock, hidden services skipped. */
   | { readonly kind: 'service'; readonly index: number }
   /** Ctrl+Q (Cmd+Q on macOS). */
@@ -42,7 +44,9 @@ export function shortcutFor(input: KeyInput, platform: NodeJS.Platform, serviceC
   if (input.key === 'F5' && (plain || command)) return { kind: 'reload', ignoreCache: input.shift || command };
   if (command && input.key.toLowerCase() === 'r') return { kind: 'reload', ignoreCache: input.shift };
   if (command && input.shift && input.key.toLowerCase() === 'p') return { kind: 'commands' };
+  if (command && input.shift && input.key.toLowerCase() === 'f') return { kind: 'search' };
   if (input.shift) return undefined;
+  if (command && input.key === ',') return { kind: 'settings' };
   if (input.key === 'Tab') return input.control && !input.meta ? { kind: 'last-tab' } : undefined;
   if (plain) return input.key === 'F6' ? { kind: 'switch-pane' } : undefined;
   if (!command) return undefined;

@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute } from 'node:path';
+import { parseAccounts, type Account } from '../shared/accounts.ts';
 import { normalizeHidden, normalizeOrder, visibleServices } from '../shared/dock-order.ts';
 import { DEFAULT_SERVERS, parseServers, type StreamroomServers } from '../shared/streamroom.ts';
 import { isAwayMode, type AwayMode } from '../shared/services.ts';
@@ -16,6 +17,7 @@ export interface Rect {
 
 /** What Kainos Talk remembers between launches. */
 export interface AppState {
+  readonly accounts: readonly Account[];
   /** Unset until the window has been placed once; the OS picks the first position. */
   readonly bounds: Rect | undefined;
   readonly maximized: boolean;
@@ -45,6 +47,7 @@ export interface AppState {
   /** Text copied on the PC goes to the phone's clipboard. Text from the phone always lands. */
   readonly sendClipboard: boolean;
   readonly globalKeys?: boolean;
+  readonly reducedMotion?: boolean;
   /** The folder the user chose for files from the phone; without one they go to ~/Downloads. */
   readonly receiveFolder?: string;
   /** Folders backed up to Proton Drive while its tab is on. */
@@ -77,6 +80,7 @@ export const MIN_SIZE = { width: 640, height: 480 } as const;
 export function defaultState(serviceIds: readonly string[], rules: StateRules = {}): AppState {
   const activeServiceId = serviceIds[0] ?? '';
   return {
+    accounts: [],
     bounds: undefined,
     maximized: false,
     activeServiceId,
@@ -132,16 +136,18 @@ function parseRect(value: unknown): Rect | undefined {
  * saved order does not know yet (added in a later version) hibernates if it starts hibernated;
  * the service opened at launch is always awake.
  */
-export function parseAppState(raw: unknown, serviceIds: readonly string[], rules: StateRules = {}): AppState {
-  const fallback = defaultState(serviceIds, rules);
+export function parseAppState(raw: unknown, baseIds: readonly string[], rules: StateRules = {}): AppState {
+  const fallback = defaultState(baseIds, rules);
   if (!isRecord(raw)) return fallback;
+  const accounts = parseAccounts(raw.accounts, baseIds);
+  const serviceIds = [...baseIds, ...accounts.map((account) => account.id)];
   const serviceOrder = normalizeOrder(raw.serviceOrder, serviceIds);
   const hiddenServiceIds = normalizeHidden(raw.hiddenServiceIds, serviceIds, rules.unhideable);
   const known = (id: unknown): id is string => typeof id === 'string' && serviceIds.includes(id);
   // A state from before apps could be chosen: everything it had stays on, opt-in services stay off.
   const enabledServiceIds = Array.isArray(raw.enabledServiceIds)
     ? serviceIds.filter((id) => (raw.enabledServiceIds as unknown[]).includes(id))
-    : serviceIds.filter((id) => !(rules.optIn ?? []).includes(id));
+    : baseIds.filter((id) => !(rules.optIn ?? []).includes(id));
   const offDock = [...hiddenServiceIds, ...serviceIds.filter((id) => !enabledServiceIds.includes(id))];
   const shown = (id: unknown): id is string => known(id) && !offDock.includes(id);
   const activeServiceId = shown(raw.activeServiceId) ? raw.activeServiceId : (visibleServices(serviceOrder, offDock)[0] ?? fallback.activeServiceId);
@@ -151,6 +157,7 @@ export function parseAppState(raw: unknown, serviceIds: readonly string[], rules
   const driveBackupLast = parseOutcome(raw.driveBackupLast);
   const quiet = parseUserQuiet(raw.quiet);
   return {
+    accounts,
     bounds: parseRect(raw.bounds),
     maximized: raw.maximized === true,
     activeServiceId,
@@ -166,6 +173,7 @@ export function parseAppState(raw: unknown, serviceIds: readonly string[], rules
     // A state saved before the welcome existed belongs to someone who already set Kainos up.
     welcomed: Array.isArray(raw.enabledServiceIds) ? raw.welcomed === true : true,
     sendClipboard: raw.sendClipboard === true,
+    ...(raw.reducedMotion === true && { reducedMotion: true }),
     ...(raw.globalKeys === true && { globalKeys: true }),
     ...(typeof raw.receiveFolder === 'string' && isAbsolute(raw.receiveFolder) && { receiveFolder: raw.receiveFolder }),
     driveBackupFolders: parseFolders(raw.driveBackupFolders),

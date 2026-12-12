@@ -13,6 +13,7 @@ test('round-trips through the state file', () => {
   try {
     const file = join(dir, 'nested', 'state.json');
     const state: AppState = {
+      accounts: [],
       bounds: { x: 40, y: 30, width: 1100, height: 700 },
       maximized: true,
       activeServiceId: 'whatsapp',
@@ -63,6 +64,7 @@ test('a missing or broken file gives defaults', () => {
   try {
     const file = join(dir, 'state.json');
     assert.deepEqual(loadAppState(file, ids), {
+      accounts: [],
       bounds: undefined,
       maximized: false,
       activeServiceId: 'proton-mail',
@@ -99,6 +101,7 @@ test('drops unknown services and bad fields one by one', () => {
     ids,
   );
   assert.deepEqual(state, {
+    accounts: [],
     bounds: undefined,
     maximized: false,
     activeServiceId: 'proton-mail',
@@ -146,19 +149,19 @@ test('a state file from before the websites stayed awake still loads, and drops 
 test('a state file from the side bar still loads bounds, active service and muting, and drops the side and auto-hide', () => {
   const bounds = { x: 40, y: 30, width: 1100, height: 700 };
   const state = parseAppState({ bounds, maximized: true, activeServiceId: 'whatsapp', mutedServiceIds: ['discord'], barSide: 'right', barAutoHide: true }, ids);
-  assert.deepEqual(state, { bounds, maximized: true, activeServiceId: 'whatsapp', mutedServiceIds: ['discord'], dockAlwaysShown: false, theme: 'system', serviceOrder: ids, hiddenServiceIds: [], hibernatedServiceIds: [], awayModes: {}, streamroom: DEFAULT_SERVERS, enabledServiceIds: ids, welcomed: true, sendClipboard: false, driveBackupFolders: [] });
+  assert.deepEqual(state, { accounts: [], bounds, maximized: true, activeServiceId: 'whatsapp', mutedServiceIds: ['discord'], dockAlwaysShown: false, theme: 'system', serviceOrder: ids, hiddenServiceIds: [], hibernatedServiceIds: [], awayModes: {}, streamroom: DEFAULT_SERVERS, enabledServiceIds: ids, welcomed: true, sendClipboard: false, driveBackupFolders: [] });
 });
 
 test('a state file from the aligned dock still loads bounds, active service and muting, drops the alignment and hides the dock', () => {
   const bounds = { x: 40, y: 30, width: 1100, height: 700 };
   const state = parseAppState({ bounds, maximized: false, activeServiceId: 'discord', mutedServiceIds: ['whatsapp'], dockAlign: 'end' }, ids);
-  assert.deepEqual(state, { bounds, maximized: false, activeServiceId: 'discord', mutedServiceIds: ['whatsapp'], dockAlwaysShown: false, theme: 'system', serviceOrder: ids, hiddenServiceIds: [], hibernatedServiceIds: [], awayModes: {}, streamroom: DEFAULT_SERVERS, enabledServiceIds: ids, welcomed: true, sendClipboard: false, driveBackupFolders: [] });
+  assert.deepEqual(state, { accounts: [], bounds, maximized: false, activeServiceId: 'discord', mutedServiceIds: ['whatsapp'], dockAlwaysShown: false, theme: 'system', serviceOrder: ids, hiddenServiceIds: [], hibernatedServiceIds: [], awayModes: {}, streamroom: DEFAULT_SERVERS, enabledServiceIds: ids, welcomed: true, sendClipboard: false, driveBackupFolders: [] });
 });
 
 test('a state file from before themes still loads everything else and matches the system', () => {
   const bounds = { x: 40, y: 30, width: 1100, height: 700 };
   const state = parseAppState({ bounds, maximized: false, activeServiceId: 'discord', mutedServiceIds: ['whatsapp'], dockAlwaysShown: true }, ids);
-  assert.deepEqual(state, { bounds, maximized: false, activeServiceId: 'discord', mutedServiceIds: ['whatsapp'], dockAlwaysShown: true, theme: 'system', serviceOrder: ids, hiddenServiceIds: [], hibernatedServiceIds: [], awayModes: {}, streamroom: DEFAULT_SERVERS, enabledServiceIds: ids, welcomed: true, sendClipboard: false, driveBackupFolders: [] });
+  assert.deepEqual(state, { accounts: [], bounds, maximized: false, activeServiceId: 'discord', mutedServiceIds: ['whatsapp'], dockAlwaysShown: true, theme: 'system', serviceOrder: ids, hiddenServiceIds: [], hibernatedServiceIds: [], awayModes: {}, streamroom: DEFAULT_SERVERS, enabledServiceIds: ids, welcomed: true, sendClipboard: false, driveBackupFolders: [] });
 });
 
 test('keeps each named theme, and anything else matches the system', () => {
@@ -170,6 +173,7 @@ test('a state file from before the dock could be rearranged still loads everythi
   const bounds = { x: 40, y: 30, width: 1100, height: 700 };
   const state = parseAppState({ bounds, maximized: true, activeServiceId: 'discord', mutedServiceIds: ['whatsapp'], dockAlwaysShown: true, theme: 'carbon' }, ids);
   assert.deepEqual(state, {
+    accounts: [],
     bounds,
     maximized: true,
     activeServiceId: 'discord',
@@ -272,4 +276,35 @@ test('quiet is kept across a restart: timed, until turned off, or none', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('restores independent account settings only for known account ids', () => {
+  const account = { provider: 'discord', number: 2, id: 'discord-09254a9a-e420-4d05-b5ae-1940c19e4958' };
+  const id = account.id;
+  const raw = {
+    accounts: [account],
+    serviceOrder: [id, 'discord'],
+    activeServiceId: id,
+    enabledServiceIds: [id, 'discord'],
+    hibernatedServiceIds: ['discord'],
+    mutedServiceIds: [id],
+    awayModes: { [id]: 'hibernate', discord: 'run' },
+  };
+  const state = parseAppState(raw, ids);
+  assert.deepEqual(state.accounts, [account]);
+  assert.equal(state.activeServiceId, id);
+  assert.deepEqual(state.serviceOrder, [id, 'discord', 'proton-mail', 'whatsapp']);
+  assert.deepEqual(state.hibernatedServiceIds, ['discord']);
+  assert.deepEqual(state.mutedServiceIds, [id]);
+  assert.deepEqual(state.awayModes, raw.awayModes);
+  const removed = parseAppState({ ...raw, accounts: [] }, ids);
+  assert.equal(removed.activeServiceId, 'discord');
+  assert.deepEqual(removed.enabledServiceIds, ['discord']);
+  assert.deepEqual(removed.mutedServiceIds, []);
+  assert.deepEqual(removed.awayModes, { discord: 'run' });
+});
+
+test('only an explicit reduce motion preference is restored', () => {
+  assert.equal(parseAppState({ reducedMotion: true }, ids).reducedMotion, true);
+  assert.equal(parseAppState({ reducedMotion: 'true' }, ids).reducedMotion, undefined);
 });

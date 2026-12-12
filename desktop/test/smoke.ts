@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { callEntry, connectPaired, conversation, liveCall, startPairing, type FakeNode, type FakePhoneLink } from './fake-phone.ts';
+import { callEntry, PHONE_CAPS, connectPaired, conversation, liveCall, startPairing, type FakeNode, type FakePhoneLink } from './fake-phone.ts';
 import { markPng } from '../src/main/app-icon.ts';
 import { Channel } from '../src/shared/ipc.ts';
 import { VENCORD_BUILD } from '../src/shared/vencord.ts';
@@ -644,9 +644,221 @@ let room = '';
 let otherRoom = '';
 let pcRoom = '';
 
+async function withAccountsProfile(): Promise<void> {
+  const profile = mkdtempSync(join(tmpdir(), 'kainos-accounts-'));
+  const file = join(profile, 'kainos-state.json');
+  writeFileSync(file, JSON.stringify({ enabledServiceIds: [], dockAlwaysShown: true, theme: 'daylight' }));
+  bus!.setTrayHost(true);
+  const start = () => launch(profile, { args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND'] });
+  let app = await start();
+  const page = async (name: string) => {
+    const found = await poll(async () => app.windows().find((w) => w.url().endsWith('/renderer/' + name + '.html')), Boolean, 10000);
+    if (!found) throw new Error('Missing ' + name);
+    return found;
+  };
+  const fixtures = (ids: string[]) => app.evaluate(({ session }, ids) => {
+    for (const id of ids) {
+      const partition = session.fromPartition('persist:service-' + id);
+      partition.protocol.handle('https', () => new Response('<!doctype html><title>Fixture</title><div data-testid="navigation-link:inbox"><span data-testid="navigation-link:unread-count">7</span></div>', {
+        headers: { 'Content-Type': 'text/html' },
+      }));
+    }
+  }, ids);
+  const run = (id: string, code: string) => app.evaluate(({ session, webContents }, { id, code }) => {
+    const partition = session.fromPartition('persist:service-' + id);
+    const contents = webContents.getAllWebContents().find((wc) => wc.session === partition && wc.getURL().startsWith('https:'));
+    return contents?.executeJavaScript(code);
+  }, { id, code });
+  const clickMenu = async (dock: Page, id: string | null, label: string) => {
+    const count = (await menus(app)).length;
+    await dock.evaluate((id) => id ? window.kainos.openServiceMenu(id) : window.kainos.openBarMenu(), id);
+    await poll(() => menus(app), (items) => items.length > count, 5000);
+    if (!await clickMenuItem(app, label)) throw new Error('Missing ' + label);
+  };
+  const mail = 'proton-mail';
+  const write = (id: string, value: string) => run(id, `localStorage.account = "${value}"; document.cookie = "profile=${value}; Max-Age=3600"`);
+  const read = (id: string) => run(id, 'localStorage.account + "/" + document.cookie');
+  try {
+    await stubMenusAndDialogs(app);
+    const chooser = await page('apps');
+    await chooser.waitForSelector('.app');
+    check(await chooser.locator('[data-add]').count() === 5, 'only the five account providers offer another sign-in');
+    await chooser.locator('input[value="proton-mail"]').check();
+    await chooser.locator('input[value="discord"]').check();
+    const add = async (provider: string) => {
+      await chooser.locator(`[data-add="${provider}"]`).click();
+      const input = chooser.locator(`input[value^="${provider}-"]`).last();
+      await input.waitFor();
+      return input.inputValue();
+    };
+    await add(mail);
+    await chooser.getByRole('button', { name: 'Undo adding Proton Mail 2' }).click();
+    await chooser.locator('input[value^="proton-mail-"]').waitFor({ state: 'detached' });
+    const other = await add(mail);
+    const discord = await add('discord');
+    const gmail = await add('gmail');
+    const messenger = await add('messenger');
+    const whatsapp = await add('whatsapp');
+    const ids = [mail, other, 'discord', discord, gmail, messenger, whatsapp];
+    await fixtures(ids);
+    await chooser.locator('fieldset').evaluate((node) => node.scrollTop = 0);
+    await chooser.screenshot({ path: join(verify, 'accounts-choose.png') });
+    await app.evaluate(({ session }, id) => {
+      const partition = session.fromPartition;
+      session.fromPartition = (name, options) => {
+        if (name === 'persist:service-' + id) {
+          session.fromPartition = partition;
+          throw Error('Simulated account setup failure');
+        }
+        return partition(name, options);
+      };
+    }, discord);
+    await chooser.locator('#save').click();
+    const errors = await poll(() => boxes(app), (list) => list.some((item) => item.type === 'error'), 4000);
+    check(errors.some((item) => item.message === 'Could not save your apps') &&
+      await chooser.locator(`input[value="${discord}"]`).isChecked(), 'setup failure explains the problem and keeps the selected accounts for retry');
+    await chooser.locator('#save').click();
+    let dock = await page('index');
+    await dock.waitForSelector(`.tab[data-id="${other}"][data-status="ready"]`, { timeout: 10000 });
+    check(await activeTab(dock) === whatsapp, 'Save activates the newest account for normal sign-in');
+    const action = (id: string) => dock.locator(`.tab[data-id="${id}"]`);
+    await clickMenu(dock, null, 'Commands');
+    const commands = await page('panel');
+    await commands.locator('#search').fill('Proton Mail 2');
+    await commands.locator(`[data-id="app-${other}"]`).click();
+    check(await poll(() => activeTab(dock), (id) => id === other, 5000) === other, 'Commands opens the numbered tab');
+    await action(other).locator('.count').waitFor({ timeout: 7000 });
+    check(await action(other).locator('.count').textContent() === '7', 'the added Proton Mail tab reads its inbox counter through the provider preload');
+    check(await app.evaluate(({ session }, id) => session.fromPartition('persist:service-' + id).extensions.getAllExtensions().some((e) => e.name === 'Vencord Web'), discord), 'added Discord uses Vencord in its own session');
+    await app.evaluate(async ({ session, webContents }, id) => {
+      const partition = session.fromPartition('persist:service-' + id);
+      await webContents.getAllWebContents().find((wc) => wc.session === partition)!.loadURL('https://accounts.google.com/');
+    }, gmail);
+    check(await run(gmail, 'navigator.userAgent.includes("Firefox/")') === true, 'added Gmail uses the provider preload on its sign-in page');
+    await write(mail, 'first');
+    check(await read(other) === 'undefined/', 'same-origin second login starts empty');
+    await write(other, 'second');
+    check(await read(mail) === 'first/profile=first' && await read(other) === 'second/profile=second', 'simultaneous logins isolate cookies and local storage');
+    await run(mail, 'document.body.append("Shared agenda")');
+    const scroll = await run(other, `document.body.append("Shared agenda · Shared agenda");
+      document.body.style.height="8000px"; window.scrollTo(0, 7000); window.scrollY`);
+    await action(mail).click();
+    await sendKey(app, 'dock', 'F', ['control', 'shift']);
+    const lookup = await page('search');
+    await run(mail, `new Promise(resolve => {
+      const preview = document.createElement('iframe');
+      preview.onload = () => resolve(true);
+      preview.srcdoc = '<p>Seashell postcard</p>';
+      document.body.append(preview);
+    })`);
+    await lookup.locator('input').fill('Seashell postcard');
+    await lookup.getByText('No matches', { exact: true }).waitFor({ timeout: 5000 });
+    check(await lookup.locator('main button').count() === 0, 'words only inside an embedded email preview have no openable search result');
+    await lookup.locator('input').fill('Shared agenda');
+    await lookup.getByText('2 results').waitFor({ timeout: 6000 });
+    const results = await lookup.locator('main button').allInnerTexts();
+    check(results.length === 2 && results.some((label) => /Proton Mail 2.*2 matches/s.test(label)) &&
+      results.some((label) => /Proton Mail.*1 match/s.test(label)), 'Search returns separate rendered counts for both accounts', results.join(' '));
+    await lookup.screenshot({ path: join(verify, 'search-accounts.png') });
+    check(scroll > 5000 && await run(other, 'window.scrollY') === scroll, 'counting matches leaves a background chat at its previous position');
+    await run(other, 'history.pushState(null, "", "#third"); document.body.prepend("Shared agenda "); true');
+    await lookup.getByText('3 matches').waitFor({ timeout: 5000 });
+    check(await lookup.locator('input').inputValue() === 'Shared agenda', 'a same-document navigation refreshes counts and keeps the query');
+    await run(mail, 'location.reload(); true');
+    await lookup.getByText('1 result', { exact: true }).waitFor({ timeout: 6000 });
+    check(!lookup.isClosed() && await lookup.locator('input').inputValue() === 'Shared agenda', 'another account can reload while Search stays open');
+    const currentRow = lookup.locator('main button').filter({ hasText: 'Proton Mail 2' });
+    await currentRow.waitFor({ timeout: 5000 });
+    await run(other, 'history.pushState(null, "", "#fourth"); document.body.prepend("Shared agenda "); true');
+    await currentRow.evaluate((button) => (button as HTMLButtonElement).click());
+    check(await poll(() => activeTab(dock), (id) => id === other, 5000) === other, 'a visible result opens its original account during a background refresh');
+    await run(other, 'new Notification("Fixture extra") && true');
+    check(await poll(async () => bus!.notifications.some((item) => item.summary === 'Proton Mail 2 · Fixture extra'), Boolean, 5000), 'desktop notifications identify the numbered login');
+    await clickMenu(dock, other, 'Mute notifications');
+    for (const id of [mail, other]) {
+      const shown = nextAppEvent<{ serviceId: string; muted: boolean }>(app, 'kainos-notification');
+      await run(id, 'new Notification("Fixture", {tag: "same"}) && true');
+      const event = await shown;
+      check(event.serviceId === id && event.muted === (id === other), 'mute applies only to the selected login', id === other ? 'second' : 'first');
+    }
+    await clickMenu(dock, other, 'Hibernate');
+    await dock.waitForSelector(`.tab[data-id="${other}"][data-status="hibernated"]`);
+    check(await run(other, '1') === undefined && await read(mail) === 'first/profile=first', 'hibernation leaves the first login running');
+    await clickMenu(dock, null, 'Search across apps');
+    const skipped = await page('search');
+    await skipped.locator('input').fill('Shared agenda');
+    await skipped.getByText('Pages skipped').waitFor({ timeout: 6000 });
+    check(await run(other, '1') === undefined && (await skipped.locator('main').innerText()).includes('Proton Mail 2'), 'Search names a hibernated account without waking it');
+    await skipped.keyboard.down('Escape');
+    await action(other).click();
+    await dock.waitForSelector(`.tab[data-id="${other}"][data-status="ready"]`);
+    await screenshot(app, 'accounts-dock', { x: 0, y: 756, width: 1280, height: 64, scale: 1 });
+    await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().find((win) => win.contentView.children.length > 0)!.setContentSize(640, 480));
+    await action(mail).click();
+    await dock.waitForSelector('#dock[data-compact]');
+    const badge = await action(other).locator('.tile').evaluate((tile) => getComputedStyle(tile, '::after').content);
+    check(badge === '"2"', 'a collapsed tab keeps its account number');
+    await screenshot(app, 'accounts-compact', { x: 0, y: 416, width: 640, height: 64, scale: 1 });
+    await action(other).click();
+    await shutdown(app);
+
+    app = await start();
+    await stubMenusAndDialogs(app);
+    dock = await page('index');
+    await action(other).waitFor();
+    check(await activeTab(dock) === other && await action(other).getAttribute('data-muted') !== null, 'restart restores the active account and its own mute');
+    await fixtures(ids);
+    await app.evaluate(async ({ session, webContents }, ids) => {
+      for (const id of ids) {
+        const ses = session.fromPartition('persist:service-' + id);
+        await webContents.getAllWebContents().find((wc) => wc.session === ses)!.loadURL('https://mail.proton.me/');
+      }
+    }, [mail, other]);
+    check(await read(mail) === 'first/profile=first' && await read(other) === 'second/profile=second', 'both persisted logins return to the correct tabs after restart');
+    await clickMenu(dock, other, 'Sign out');
+    const after = await poll(() => read(other).catch(() => undefined), (value) => value === 'undefined/', 7000);
+    check(after === 'undefined/' && await read(mail) === 'first/profile=first', 'sign-out clears only that login');
+    await write(other, 'again');
+    await clickMenu(dock, null, 'Settings');
+    const settings = await page('settings');
+    await settings.locator('#manage').click();
+    const manage = await page('apps');
+    await manage.waitForSelector('[data-add]');
+    await manage.screenshot({ path: join(verify, 'accounts-manage.png') });
+    const protectedBase = await manage.evaluate(() => window.kainosApps.remove('proton-mail'));
+    check(!protectedBase && await read(mail) === 'first/profile=first', 'the chooser cannot remove the original partition');
+    const remove = manage.getByRole('button', { name: 'Remove Proton Mail 2' });
+    await app.evaluate(({ dialog }) => {
+      const confirm = dialog.showMessageBox;
+      dialog.showMessageBox = (async () => {
+        dialog.showMessageBox = confirm;
+        return { response: 1, checkboxChecked: false };
+      }) as typeof dialog.showMessageBox;
+    });
+    await remove.click();
+    check(await read(other) === 'again/profile=again', 'cancelled removal keeps the account data');
+    await remove.click();
+    await remove.waitFor({ state: 'detached', timeout: 7000 });
+    const cookies = await app.evaluate(({ session }, id) => session.fromPartition('persist:service-' + id).cookies.get({}), other);
+    check((await boxes(app)).some((b) => b.message === 'Remove Proton Mail 2 from Kainos Talk?') && cookies.length === 0, 'removal confirms the numbered login and clears its cookies');
+    check(!readFileSync(file, 'utf8').includes(other) && await read(mail) === 'first/profile=first', 'removal forgets all references to that login and preserves its sibling');
+    await manage.locator('[data-add="proton-mail"]').click();
+    const replacement = await manage.locator('input[value^="proton-mail-"]').inputValue();
+    check(replacement !== other, 'adding the same account number cannot reopen a removed partition');
+    await manage.locator('#cancel').click();
+    await action(other).waitFor({ state: 'detached' });
+    check(await activeTab(dock) === 'discord', 'the next tab in dock order takes over', await activeTab(dock));
+    check(!readFileSync(file, 'utf8').includes(replacement), 'cancelled additions leave no saved login');
+  } finally {
+    await shutdown(app);
+    rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 async function main(): Promise<void> {
   mkdirSync(verify, { recursive: true });
   bus = await privateBus();
+  if (process.env.KAINOS_SMOKE_ONLY === 'accounts') return withAccountsProfile();
   // KAINOS_SMOKE_ONLY=background or self-healing runs just that section.
   if (process.env.KAINOS_SMOKE_ONLY === 'background') {
     await withBackgroundProfile();
@@ -681,6 +893,7 @@ async function main(): Promise<void> {
   } finally {
     rmSync(fresh, { recursive: true, force: true });
   }
+  await withAccountsProfile();
   await withSelfHealingProfile();
   await withBackgroundProfile();
   await withQuietProfile();
@@ -895,7 +1108,7 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     await inPage('inbox', `document.querySelector('.primary').click(); 1`, true);
     pairing.confirm();
     const { deviceId } = await pairing.paired();
-    smsPhone = await connectPaired(syncPort, deviceId);
+    smsPhone = await connectPaired(syncPort, deviceId, undefined, [...PHONE_CAPS, 'sendPicture']);
     await poll(() => page.locator('#phone').innerText(), (t) => /Pixel 9/.test(t), 5000);
 
     const panel = async () => {
@@ -911,7 +1124,7 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
       return { title: current?.getTitle(), child: !!current?.getParentWindow() };
     });
     const phonePanel = await panelInfo();
-    check(phonePanel.child && phonePanel.title === 'Kainos Talk — Phone', 'Phone has its own title and belongs to the main window');
+    check(phonePanel.child === (process.platform === 'linux') && phonePanel.title === 'Kainos Talk — Phone', 'Phone has its own title and floats as a child on Linux');
     check(await controls.locator('h1').innerText() === 'Pixel 9', 'phone button opens the connected device');
     const sync = controls.locator('[data-id=clipboard]');
     check(await sync.getAttribute('aria-checked') === 'false', 'a new phone starts with clipboard sharing off');
@@ -926,6 +1139,41 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     await controls.keyboard.down('Escape');
     await poll(async () => controls.isClosed(), Boolean, 3000);
     check(controls.isClosed(), 'Escape closes the phone panel');
+    await sendKey(app, 'dock', ',', ['control']);
+    const preferences = await poll(async () => app.windows().find((w) => w.url().endsWith('/renderer/settings.html')), Boolean, 5000);
+    if (!preferences) throw Error('Settings did not open');
+    preferences.setDefaultTimeout(5000);
+    await preferences.locator('input[value=bakelite]').click();
+    const themed = await poll(() => themeAttributes(app, page), (s) => s === 'dock bakelite, texts bakelite', 5000);
+    check(themed === 'dock bakelite, texts bakelite', 'Ctrl+, opens Settings and theme changes reach both dock and Texts');
+    await preferences.screenshot({ path: join(verify, 'settings.png'), animations: 'disabled' });
+    await pickTheme(app, page, 'Carbon');
+    await preferences.waitForSelector('input[value=carbon]:checked');
+    check(await preferences.locator('input[value=carbon]').isChecked(), 'a theme change in the dock updates the open Settings page');
+    await preferences.locator('input[value=system]').click();
+    const motion = () => inPage<boolean>('inbox', "document.documentElement.hasAttribute('data-reduce-motion')");
+    await preferences.locator('#reducedMotion').click();
+    await page.waitForSelector('html[data-reduce-motion]');
+    check(await poll(motion, Boolean, 4000), 'motion preference reaches open Texts and dock pages');
+    await preferences.locator('#reducedMotion').click();
+    check(!await poll(motion, (value) => !value, 4000), 'animations can be restored without restarting');
+    await preferences.locator('[aria-controls=phone]').click();
+    check(await preferences.locator('#clipboard').isChecked() && await preferences.locator('#phone-name').innerText() === 'Pixel 9', 'Settings and Phone agree on the paired device and clipboard opt-in');
+    await preferences.locator('[aria-controls=alerts]').click();
+    const roomNotifications = preferences.locator('[data-app=streamroom]');
+    const muted = () => (JSON.parse(readFileSync(stateFile, 'utf8')).mutedServiceIds as string[]).includes('streamroom');
+    await roomNotifications.click();
+    check(await poll(async () => muted(), Boolean, 4000), 'Settings can mute a single app');
+    await roomNotifications.click();
+    check(!await poll(async () => muted(), (value) => !value, 4000), 'the same notification switch unmutes it');
+    await preferences.selectOption('#quiet', '30');
+    check((await poll(trayItems, (items) => items.includes('Turn off quiet'), 4000)).includes('Turn off quiet'), 'Quiet set through Settings updates the tray');
+    await clickTray('Turn off quiet');
+    await preferences.waitForFunction(() => document.querySelector<HTMLSelectElement>('#quiet')?.value === '0');
+    check(saved().quiet === undefined, 'the tray can turn Quiet off while Settings stays open');
+    await preferences.keyboard.down('Escape');
+    check(await poll(async () => preferences.isClosed(), Boolean, 3000), 'Escape closes Settings');
+
     await sendKey(app, 'dock', 'P', ['control', 'shift']);
     const commands = await panel();
     await commands.waitForSelector('#search:focus', { timeout: 5000 });
@@ -1009,7 +1257,7 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     // The tray: Open next unread, and the quiet choices.
     const items = await poll(trayItems, (all) => all.includes('Open next unread'), 5000);
     check(
-      JSON.stringify(items) === '["Show Kainos Talk","Commands…","Catch up","Open next unread","Send files to phone…","Quiet for 30 minutes","Quiet for 1 hour","Quiet until I turn it off","Quit Kainos Talk"]',
+      JSON.stringify(items) === '["Show Kainos Talk","Commands…","Catch up","Search across apps…","Settings…","Open next unread","Send files to phone…","Quiet for 30 minutes","Quiet for 1 hour","Quiet until I turn it off","Quit Kainos Talk"]',
       'the tray has Open next unread and the three quiet choices',
       JSON.stringify(items),
     );
@@ -1172,6 +1420,50 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     check(shareHeld.quiet === true && !shareHeld.shown, '... so a notification during the share is not shown', JSON.stringify(shareHeld));
     await inPage('streamroom', `window.__share.getTracks().forEach((t) => t.stop()); 1`);
     check((await poll(() => quietSaid(page), (q) => q === null, 6000)) === null && !(await moonShown(page)), 'the share ending turns the automatic quiet off');
+
+    const pictureTo = '+12025550144';
+    const key = 'sms|t:421';
+    smsPhone.send({ t: 'conversation', conversation: { ...conversation(key, 'Sam', [
+      { id: 'm1', text: 'Do you have the train ticket?', timeMs: Date.now() - 3000 },
+      { id: 'm2', text: 'I can take a look.', timeMs: Date.now(), outgoing: true },
+    ], 0), pictureTo } });
+    await inPage('streamroom', 'document.body.append("Train ticket")');
+    await clickTray('Search across apps…');
+    const lookup = await poll(async () => app.windows().find((w) => w.url().endsWith('/renderer/search.html')), Boolean, 5000);
+    if (!lookup) throw Error('Search did not open');
+    lookup.setDefaultTimeout(6000);
+    await lookup.locator('input').fill('train ticket');
+    await lookup.getByText('2 results').waitFor();
+    await lookup.screenshot({ path: join(verify, 'search-combined.png') });
+    check(await lookup.locator('button').count() === 2, 'one local search finds both a text message and a loaded page');
+    await lookup.locator('button').filter({ hasText: 'Sam' }).click();
+    const found = await poll(() => inPage<string>('inbox', "document.querySelector('.bubble[data-found]')?.dataset.messageId"), (id) => id === 'm1', 4000);
+    check(found === 'm1' && await activeTab(page) === 'inbox', 'a search result opens the matching bubble even when a newer text follows it');
+    await inPage('inbox', `(async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 800; canvas.height = 440;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#174247'; ctx.fillRect(0, 0, 800, 440);
+      ctx.fillStyle = '#ffcb75'; ctx.fillRect(0, 0, 800, 14);
+      ctx.font = 'bold 28px sans-serif'; ctx.fillText('TRAIN  614     /     SAT  12 DEC', 52, 94);
+      ctx.fillStyle = '#fff9e8'; ctx.font = 'bold 66px sans-serif'; ctx.fillText('Paris  →  Lyon', 48, 205);
+      ctx.fillRect(52, 264, 696, 2); ctx.font = '38px sans-serif'; ctx.fillText('09:30    ·    Coach  5    ·    Seat  28', 52, 358);
+      const data = new DataTransfer();
+      data.items.add(new File([await new Promise(resolve => canvas.toBlob(resolve))], 'ticket.png', {type:'image/png'}));
+      document.querySelector('.composer textarea').dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
+      return true;
+    })()`);
+    const ready = await poll(() => inPage<boolean>('inbox', "!!document.querySelector('.mms footer button:last-child:enabled')"), Boolean, 5000);
+    check(ready && !smsPhone.frames.some((f) => f.t === 'sendPicture'), 'pasting a picture prepares a preview and sends nothing');
+    await inPage('inbox', 'document.querySelector(".mms textarea").value = "See you on Saturday!"');
+    await screenshot(app, 'picture-confirmation', { x: 0, y: 0, width: 1280, height: 820, scale: 1 });
+    await inPage('inbox', 'document.querySelector(".mms footer button:last-child").click()');
+    const outgoing = await smsPhone.next('sendPicture', 5000);
+    check(outgoing.key === key && outgoing.to === pictureTo && outgoing.caption === 'See you on Saturday!' && outgoing.jpeg.startsWith('/9j/'),
+      'the fake phone gets a JPEG, caption and the confirmed number in one MMS request');
+    smsPhone.send({ t: 'pictureResult', id: outgoing.id, status: 'sent', error: null });
+    const notice = await poll(() => inPage<string>('inbox', "document.querySelector('.mms-notice')?.innerText ?? ''"), (text) => text.includes(pictureTo), 4000);
+    check(notice.includes(pictureTo) && !smsPhone.frames.some((f) => f.t === 'send' || f.t === 'fileOffer'), 'the phone confirms the MMS without a separate SMS or file transfer');
 
     // Until I turn it off lasts across a restart.
     await clickTray('Quiet until I turn it off');
@@ -3268,7 +3560,7 @@ async function run(profile: string): Promise<void> {
     await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Always show the dock', 5000);
     const dockOptions = await menuItems(app);
     check(
-      JSON.stringify(dockOptions) === '["Always show the dock","(Hidden services)","Choose apps…","Commands…","Catch up","Theme","Quiet","Start at login","(Send files to phone…)","Send copied text to the phone","Folder for phone files (Downloads)…"]',
+      JSON.stringify(dockOptions) === '["Always show the dock","(Hidden services)","Choose apps…","Commands…","Catch up","Search across apps…","Settings…","Theme","Quiet","Start at login","(Send files to phone…)","Send copied text to the phone","Folder for phone files (Downloads)…"]',
       'the Kainos mark opens the dock options: Always show the dock, Hidden services, Choose apps…, Theme, Quiet, Start at login, then Send files to phone… (greyed out, the phone is away), Send copied text to the phone, and the folder for phone files',
       JSON.stringify(dockOptions),
     );
@@ -3721,7 +4013,7 @@ async function run(profile: string): Promise<void> {
       const full = (await revealDock(app, page, 'messenger'))!;
       await clickInDock(app, page, page.locator('#dock-options'));
       await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Always show the dock', 5000);
-      check(JSON.stringify(await menuItems(app)) === '["Always show the dock","(Hidden services)","Choose apps…","Commands…","Catch up","Theme","Quiet","Start at login","(Send files to phone…)","Send copied text to the phone","Folder for phone files (Downloads)…"]', 'with nothing hidden, Hidden services is there but greyed out', JSON.stringify(await menuItems(app)));
+      check(JSON.stringify(await menuItems(app)) === '["Always show the dock","(Hidden services)","Choose apps…","Commands…","Catch up","Search across apps…","Settings…","Theme","Quiet","Start at login","(Send files to phone…)","Send copied text to the phone","Folder for phone files (Downloads)…"]', 'with nothing hidden, Hidden services is there but greyed out', JSON.stringify(await menuItems(app)));
       await rightClickTab(app, page, 'messenger');
       await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Reload Messenger', 5000);
       await clickMenuItem(app, 'Hide from dock');

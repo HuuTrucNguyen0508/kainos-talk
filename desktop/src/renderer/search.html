@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Kainos Talk — Search</title>
+    <link rel="stylesheet" href="search.css" />
+    <script src="search.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <label>
+        <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>
+        <input type="search" aria-label="Search texts and loaded pages" placeholder="Search texts and loaded pages" autocomplete="off" autofocus />
+      </label>
+      <p>Search stays on this device and covers synced texts and loaded pages.</p>
+    </header>
+    <main aria-label="Search results"></main>
+    <footer><span role="status"></span><span>↑ ↓ Move &nbsp; Enter Open &nbsp; Esc Close</span></footer>
+  </body>
+</html>

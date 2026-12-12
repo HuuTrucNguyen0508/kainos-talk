@@ -6,6 +6,7 @@
 // quiet meanwhile), and reports the pointer at the bottom edge for the auto-hiding dock.
 import { contextBridge, ipcRenderer } from 'electron';
 import { Channel, type NotificationRequest, type PageActivity } from '../shared/ipc.ts';
+import { countPageMatches, SearchChannel } from '../shared/search.ts';
 import { findService } from '../shared/services.ts';
 import type { CounterReading } from '../shared/unread.ts';
 import { reportBottomEdge } from './bottom-edge.ts';
@@ -17,13 +18,16 @@ interface Bridge {
   onClick(listener: (id: number) => void): void;
 }
 
+const account = process.argv.find((arg) => arg.startsWith('--kainos-account='))?.slice('--kainos-account='.length);
+
 // Ids start at a random point for each page load, so a notification from before a reload is
 // never mistaken for a new one with the same number. 2^40 leaves room under 2^53.
 let nextId = Math.floor(Math.random() * 2 ** 40);
 const bridge: Bridge = {
   show(request) {
     const id = ++nextId;
-    ipcRenderer.send(Channel.notificationShow, { ...request, id });
+    const title = account ? `${account} · ${request.title}` : request.title;
+    ipcRenderer.send(Channel.notificationShow, { ...request, title, id });
     return id;
   },
   close: (id) => ipcRenderer.send(Channel.notificationClose, id),
@@ -143,6 +147,11 @@ function presentAsFirefox(userAgent: string): void {
 if (firefox && findService(serviceId)?.googleSignIn && location.hostname === 'accounts.google.com') {
   contextBridge.executeInMainWorld({ func: presentAsFirefox, args: [firefox] });
 }
+
+ipcRenderer.on(SearchChannel.count, (_event, id: number, query: string) => {
+  const matches = countPageMatches(document.body?.innerText ?? '', query);
+  ipcRenderer.send(SearchChannel.counted, id, matches);
+});
 
 const counter = findService(serviceId)?.unreadCounter;
 if (counter) {

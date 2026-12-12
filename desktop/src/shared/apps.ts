@@ -1,9 +1,12 @@
+import type { Account } from './accounts.ts';
 import type { ServiceIcon } from './services.ts';
 
 /** IPC between the Choose your apps page and main. */
 export const AppsChannel = {
   /** Page to main: what to list (AppsChoices). */
   get: 'kainos:apps-get',
+  add: 'kainos:apps-add',
+  remove: 'kainos:apps-remove',
   /** Page to main: the ids to have on. */
   save: 'kainos:apps-save',
   /** Page to main: close without changes (not on first launch). */
@@ -16,6 +19,8 @@ export interface AppChoice {
   readonly about: string;
   readonly icon: ServiceIcon;
   readonly on: boolean;
+  readonly account?: Account;
+  readonly draft?: true;
 }
 
 export interface AppsChoices {
@@ -27,6 +32,8 @@ export interface AppsChoices {
 /** The page's API, exposed as window.kainosApps. */
 export interface AppsApi {
   get(): Promise<AppsChoices>;
+  add(provider: string): Promise<AppChoice | undefined>;
+  remove(id: string): Promise<AppsChoices | undefined>;
   save(ids: readonly string[]): void;
   cancel(): void;
 }

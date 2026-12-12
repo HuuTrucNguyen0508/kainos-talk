@@ -50,6 +50,7 @@ data class InboxChat(
     val lastText: String?,
     val lastSender: String?,
     val sender: SenderKind = SenderKind.PERSON,
+    val pictureTo: String? = null,
 )
 
 data class ChatThread(

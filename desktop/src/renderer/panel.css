@@ -13,9 +13,9 @@ body {
 button, input { font: inherit; color: inherit; }
 button { border: 0; background: none; cursor: pointer; }
 button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
-nav { display: flex; padding: 5px 16px 0; border-bottom: 1px solid var(--rail-edge); }
+nav { --edge: 16px; position: relative; display: flex; padding: 5px var(--edge) 0; border-bottom: 1px solid var(--rail-edge); }
 nav button { flex: 1; padding: 10px 0; color: var(--ink-soft); border-bottom: 3px solid transparent; font-size: 15px; }
-nav button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); font-weight: bold; }
+nav button[aria-pressed=true] { color: var(--accent); font-weight: bold; }
 #count:not(:empty) { display: inline-block; margin-left: 5px; background: var(--unread); color: var(--unread-ink); min-width: 20px; padding: 1px 5px; font-size: 13px; border-radius: 12px; }
 header { padding: 18px 22px 14px; }
 h1 { margin: 0; font-size: 25px; line-height: 1.15; overflow-wrap: anywhere; }
@@ -39,4 +39,25 @@ button[aria-checked]::after { content: ''; width: 34px; height: 20px; border-rad
 button[aria-checked=true]::after { background: radial-gradient(circle at 24px center, var(--accent-ink) 7px, transparent 7.5px) var(--accent); border-color: var(--accent); }
 main p { padding: 18px; margin: 0; }
 footer { margin-top: auto; display: flex; justify-content: space-between; gap: 8px; padding: 10px 20px; font-size: 13px; color: var(--ink-soft); }
-@media (max-width: 390px) { nav { padding-inline: 5px; } nav button { font-size: 14px; } main button { gap: 10px; padding: 12px; } }
+@media (max-width: 390px) { nav { --edge: 5px; } nav button { font-size: 14px; } main button { gap: 10px; padding: 12px; } }
+
+nav::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: var(--edge);
+  width: calc((100% - 2 * var(--edge)) / 3);
+  height: 3px;
+  background: var(--accent);
+}
+nav:has([data-tab=phone][aria-pressed=true])::after { transform: translateX(100%); }
+nav:has([data-tab=catch-up][aria-pressed=true])::after { transform: translateX(200%); }
+@media (prefers-reduced-motion: no-preference) {
+  nav::after { transition: transform 190ms cubic-bezier(.2,.8,.2,1); }
+  main[data-direction=right] { animation: enter-right 165ms ease-out; }
+  main[data-direction=left] { animation: enter-left 165ms ease-out; }
+  main[data-cleared] p { animation: cleared 180ms ease-out; }
+  @keyframes enter-right { from { opacity: .6; transform: translateX(8px); } }
+  @keyframes enter-left { from { opacity: .6; transform: translateX(-8px); } }
+  @keyframes cleared { from { opacity: .3; transform: translateY(5px); } }
+}

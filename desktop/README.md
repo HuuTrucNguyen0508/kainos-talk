@@ -53,6 +53,23 @@ notice offers to open the list. You can also open it from the tray or dock menu.
 removes it. **Dismiss all** leaves the apps’ unread counts alone. Kainos keeps only counts and
 destinations for the latest 100 groups in memory. Quitting clears them.
 
+## Settings, accounts and search
+
+Press **Ctrl+,** or choose **Settings…** in the dock or tray. Preview the five themes,
+keep the dock visible, choose whether to start at login, and adjust notifications and
+phone sharing. **Reduce motion** takes effect across Kainos immediately. Kainos also
+honours your system's reduced motion preference. Websites control their own animations.
+
+Under **General**, select **Manage…** to [add another account](../docs/accounts.md)
+for Gmail, Proton Mail, Discord, WhatsApp or Messenger. Each numbered tab has its own
+login, notifications and background activity.
+
+Press **Ctrl+Shift+F** to [search synced texts and loaded web pages](../docs/unified-search.md).
+Search shows the newest matching text in each conversation and a match count for each
+open account. It skips sleeping tabs whose pages have closed and native apps such as
+Thunderbird. The search window keeps no history. Use each website’s search for older
+messages it has yet to load.
+
 ## Outside the window
 
 On Wayland, including Hyprland, assign shortcuts in your desktop settings using the commands
@@ -302,6 +319,9 @@ kainos-talk --open discord
     [the protocol plan](../docs/protocol-7-plan.md).
   - Pictures (MMS from the SMS inbox, and pictures from chat notifications such as RCS) are
     fetched one at a time when the thread shows them (`getImage`) and cached in memory.
+    To [send a picture](../docs/picture-messaging.md), paste or drop it in the composer or
+    choose **Add a picture**. Review the recipient and caption, then choose **Send MMS**.
+    If the phone never confirms the send, check it before trying again.
   - Texts are held in memory only. On each connection the PC's welcome lists a hash of every
     conversation it still holds, and the phone sends only the conversations that changed or
     are missing.
@@ -348,6 +368,8 @@ kainos-talk --open discord
   StatusNotifierItem host such as a panel or waybar; with none (common on Wayland compositors),
   closing quits.
 - **Shortcuts** work from the dock or inside a page:
+  - Ctrl+, opens Settings. Ctrl+Shift+F searches across apps. Ctrl+Shift+P opens Commands.
+    Use Cmd in place of Ctrl on macOS for these three shortcuts.
   - Ctrl+1..9 (Cmd on macOS) open the tab in that place in the dock, as you have arranged it
     (hidden services are skipped). The digit is the physical key, so it works on AZERTY without
     Shift.

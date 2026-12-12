@@ -63,7 +63,7 @@ test('pairing needs the same code confirmed on both screens, and keeps only cert
   confirm();
   deviceId = (await paired()).deviceId;
   await phone.closed;
-  assert.deepEqual(server.state().phone, { name: 'Pixel 9', connected: false, battery: null, canRing: false, canBrowse: false, canFindContacts: false });
+  assert.deepEqual(server.state().phone, { name: 'Pixel 9', connected: false, battery: null, canRing: false, canBrowse: false, canFindContacts: false, canSendPicture: false });
   const stored = JSON.parse(readFileSync(join(dir, 'phone.json'), 'utf8'));
   assert.equal(stored.fingerprint, phoneIdentity.fingerprint);
   assert.deepEqual(Object.keys(stored).sort(), ['fingerprint', 'id', 'name'], 'no secret of any kind');
@@ -1052,6 +1052,58 @@ test('a malformed contacts result closes the link, and the search fails', async 
   assert.deepEqual(await found, { ok: false, error: LINK_LOST });
   assert.ok(await until(() => server.state().phone?.connected === false));
   assert.equal(server.state().phone?.canFindContacts, false, 'away, nothing can be searched');
+});
+
+test('only an opted-in phone receives an explicit picture, with a matching number and a fresh id', async () => {
+  const server = await sync;
+  const { request } = JSON.parse(readFileSync(new URL('../../../protocol/picture-messaging.json', import.meta.url), 'utf8'));
+  const { key, to, jpeg, caption } = request;
+  const picture = { key, to, jpeg, caption };
+  const old = await connectPaired(port, deviceId);
+  assert.equal((await server.sendPicture({ ...picture, key: null })).status, 'failed');
+  assert.equal(old.frames.some((f) => f.t === 'sendPicture'), false);
+  old.close();
+  await old.closed;
+  const phone = await connectPaired(port, deviceId, phoneIdentity, ['sendPicture']);
+  assert.equal(server.state().phone?.canSendPicture, true);
+  const chat = { ...conversation(key, 'Jo', [{ id: 'mms1', text: 'Hi', timeMs: 100 }]), pictureTo: to };
+  phone.send({ t: 'conversation', conversation: { ...chat, isGroup: true } });
+  assert.ok(await until(() => server.state().conversations.some((c) => c.key === key && c.isGroup)));
+  assert.equal((await server.sendPicture(picture)).status, 'failed');
+  phone.send({ t: 'conversation', conversation: chat });
+  assert.ok(await until(() => server.state().conversations.some((c) => c.pictureTo === to)));
+  for (const patch of [{ to: '+44612345678' }, { key: 'sms|t:41' }, { key: null, to: '123;999' },
+    { jpeg: 'not an image' }, { jpeg: jpeg.repeat(1000) }, { caption: 'x'.repeat(1001) }]) {
+    assert.equal((await server.sendPicture({ ...picture, ...patch })).status, 'failed');
+  }
+  const pending = server.sendPicture(picture);
+  const first = await phone.next('sendPicture');
+  assert.deepEqual(first, { ...request, id: first.id });
+  assert.equal((await server.sendPicture(picture)).status, 'failed');
+  phone.send({ t: 'replyResult', id: first.id, ok: true, error: null });
+  phone.send({ t: 'pictureResult', id: first.id, status: 'failed', error: 'Mobile data disabled.' });
+  assert.deepEqual(await pending, { status: 'failed', error: 'Mobile data disabled.' });
+  const next = server.sendPicture({ ...picture, key: null, caption: '' });
+  const second = await phone.next('sendPicture');
+  assert.notEqual(first.id, second.id);
+  phone.send({ t: 'pictureResult', id: first.id, status: 'failed', error: 'Stale' });
+  phone.send({ t: 'pictureResult', id: second.id, status: 'sent', error: null });
+  assert.deepEqual(await next, { status: 'sent', error: null });
+  assert.equal(JSON.stringify(server.state()).includes(jpeg), false);
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const timedOut = server.sendPicture(picture);
+    mock.timers.tick(135_000);
+    assert.deepEqual(await timedOut, { status: 'unknown', error: NO_ANSWER });
+  } finally {
+    mock.timers.reset();
+  }
+  await phone.next('sendPicture');
+  const disconnected = server.sendPicture(picture);
+  await phone.next('sendPicture');
+  assert.equal(phone.frames.some((f) => ['sendPicture', 'send', 'reply', 'fileOffer'].includes(f.t)), false);
+  phone.close();
+  assert.deepEqual(await disconnected, { status: 'unknown', error: LINK_LOST });
 });
 
 test('a malformed frame closes the connection', async () => {

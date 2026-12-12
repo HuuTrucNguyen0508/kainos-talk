@@ -303,6 +303,21 @@ ul {
   white-space: nowrap;
 }
 
+.dock[data-icons] .tile[data-account]::after,
+.dock[data-compact] .tab:not([aria-current='page']) .tile[data-account]::after {
+  content: attr(data-account);
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 16px;
+  border-radius: 10px;
+  text-align: center;
+  font: 700 12px/16px 'Atkinson Hyperlegible', system-ui, sans-serif;
+  background: var(--ink);
+  color: var(--surface);
+  box-shadow: 0 0 0 1px var(--rail);
+}
+
 /* When the names do not fit, only the active service keeps its name. */
 .dock[data-icons] .tab,
 .dock[data-compact] .tab:not([aria-current='page']) {
@@ -620,5 +635,12 @@ body[data-lamps] .dock {
   .signal::after {
     width: 100%;
     opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tab[aria-current='page'] .tile { animation: select-tile 185ms cubic-bezier(.15,.8,.25,1); }
+  @keyframes select-tile {
+    from { transform: translateY(2px) scale(.93); }
   }
 }

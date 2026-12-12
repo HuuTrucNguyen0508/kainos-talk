@@ -25,6 +25,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
@@ -164,6 +165,7 @@ class SyncClient(
     private val contacts: ContactSearch = PhoneContacts(context),
     private val contactsDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : SyncControl {
+    private val pictureSender = PictureSender(context.applicationContext, sms)
     private data class ContactLookup(val frame: PcFrame.FindContacts, val cancellation: CancellationSignal)
     private data class ContactReply(val id: String, val result: ContactsResult, val cancellation: CancellationSignal)
 
@@ -618,6 +620,8 @@ class SyncClient(
                     }
                 }
             }
+            var pictureJob: Job? = null
+            var pictureId: String? = null
             val contactSender = launch {
                 for ((id, result, cancellation) in contactReplies) {
                     sendIf(SyncProtocol.contactsResult(id, result)) { !cancellation.isCanceled }
@@ -633,6 +637,20 @@ class SyncClient(
                             send(SyncProtocol.image(frame.id, jpeg, if (jpeg == null) "not available" else null))
                         }
                         is PcFrame.Read -> hub.markRead(frame.key)
+                        is PcFrame.SendPicture -> if (SyncProtocol.CAP_PICTURE in welcome.caps) {
+                            if (pictureJob?.isActive == true) {
+                                if (pictureId != frame.id) {
+                                    send(SyncProtocol.pictureResult(frame.id, PictureResult.Failed("Another MMS is in progress.")))
+                                }
+                            } else {
+                                pictureId = frame.id
+                                pictureJob = launch(Dispatchers.IO) {
+                                    // Android may still need the content URI after the socket closes.
+                                    val result = scope.async(Dispatchers.IO) { pictureSender.send(frame) }.await()
+                                    send(SyncProtocol.pictureResult(frame.id, result))
+                                }
+                            }
+                        }
                         is PcFrame.Send -> launch {
                             val error = withContext(Dispatchers.IO) { sms.send(frame.to, frame.text) }
                             send(SyncProtocol.replyResult(frame.id, error))
@@ -696,6 +714,7 @@ class SyncClient(
                     }
                 }
             } finally {
+                pictureJob?.cancel()
                 contactReplies.cancel()
                 contactSender.cancel()
                 contactRequests.cancel()
@@ -747,6 +766,7 @@ class SyncClient(
                             lastActivityMs = chat.timeMs,
                             canReply = thread.canReply,
                             sender = chat.sender,
+                            pictureTo = chat.pictureTo,
                             messages = thread.messages.takeLast(SyncProtocol.MAX_MESSAGES).map {
                                 SyncMessage(it.id.toString(), it.senderName, it.text, it.timeMs, it.outgoing, it.status.name.lowercase(), it.media?.name?.lowercase(), it.imageId)
                             },
@@ -772,7 +792,7 @@ class SyncClient(
         fromHub().conflate().collect { conversations ->
             for (c in conversations) {
                 if (sent[c.key] == c) continue
-                val line = SyncProtocol.conversation(c)
+                val line = SyncProtocol.conversation(c, SyncProtocol.CAP_PICTURE in welcome.caps)
                 val pcHash = held.remove(c.key)
                 if (pcHash == null || pcHash != SyncProtocol.frameHash(line)) send(line)
                 sent[c.key] = c

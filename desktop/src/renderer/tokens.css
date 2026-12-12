@@ -13,7 +13,8 @@
 
 /* Daylight: a white page, mist-grey panes and the deep teal of the Texts tile. */
 :root,
-:root[data-theme='daylight'] {
+:root[data-theme='daylight'],
+.theme-sample[data-scheme='daylight'] {
   color-scheme: light;
   --surface: #ffffff; /* the page: the conversation's ground */
   --rail: #eef3f1; /* panes and the dock islands */
@@ -85,7 +86,8 @@
 }
 
 /* Bakelite: warm dark, brown-black like an old handset, ivory text, cognac sent bubbles, brass. */
-:root[data-theme='bakelite'] {
+:root[data-theme='bakelite'],
+.theme-sample[data-scheme='bakelite'] {
   color-scheme: dark;
   --surface: #15100d;
   --rail: #1f1814;
@@ -119,7 +121,8 @@
 }
 
 /* Switchboard: teal and ink, sent bubbles in a quiet deep teal, bright teal for unread and actions. */
-:root[data-theme='switchboard'] {
+:root[data-theme='switchboard'],
+.theme-sample[data-scheme='switchboard'] {
   color-scheme: dark;
   --surface: #0b1316;
   --rail: #141e22;
@@ -153,7 +156,8 @@
 }
 
 /* Carbon: black, white and greys only, so the services' own logos are the only colour. */
-:root[data-theme='carbon'] {
+:root[data-theme='carbon'],
+.theme-sample[data-scheme='carbon'] {
   color-scheme: dark;
   --surface: #000000;
   --rail: #131313;
@@ -187,7 +191,8 @@
 }
 
 /* Aubergine: a deep coloured dark, plum grounds, orchid sent bubbles, rose for attention. */
-:root[data-theme='aubergine'] {
+:root[data-theme='aubergine'],
+.theme-sample[data-scheme='aubergine'] {
   color-scheme: dark;
   --surface: #21152b;
   --rail: #2b1c37;
@@ -281,8 +286,15 @@ svg.ic {
   cursor: default;
 }
 
+:root[data-reduce-motion] *,
+:root[data-reduce-motion] *::before,
+:root[data-reduce-motion] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *, *::before, *::after {
     animation: none !important;
     transition: none !important;
   }

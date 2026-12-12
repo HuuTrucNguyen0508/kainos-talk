@@ -21,6 +21,7 @@ import app.kainos.talk.sync.DeviceIdentity
 import app.kainos.talk.sync.KeystoreIdentity
 import app.kainos.talk.sync.PhoneCalls
 import app.kainos.talk.sync.PhoneRinger
+import app.kainos.talk.sync.PictureSender
 import app.kainos.talk.sync.SmsInbox
 import app.kainos.talk.sync.SyncClient
 import kotlinx.coroutines.CoroutineScope
@@ -32,6 +33,7 @@ open class KainosTalkApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        PictureSender.clearStaleFiles(this)
         PhoneRinger.restoreAlarmVolume(this)
     }
 
