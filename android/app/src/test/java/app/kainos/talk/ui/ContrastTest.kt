@@ -31,9 +31,9 @@ class ContrastTest {
         Pair("soft on surface: unlit step number", { it.soft }, { it.surface }, text),
         Pair("onTeal on teal: big button, app mark", { it.onTeal }, { it.teal }, text),
         Pair("lampEdge on surface: lamp bezel", { it.lampEdge }, { it.surface }, ui),
-        Pair("outline on surface: unlit lamp ring, not-connected dot", { it.outline }, { it.surface }, ui),
-        Pair("teal on surface: connected dot", { it.teal }, { it.surface }, ui),
-        Pair("teal on board: big button on the board", { it.teal }, { it.board }, ui),
+        Pair("outline on surface: unlit lamp ring", { it.outline }, { it.surface }, ui),
+        Pair("outline on board: offline dot", { it.outline }, { it.board }, ui),
+        Pair("teal on board: connected dot", { it.teal }, { it.board }, ui),
     )
 
     private fun ratio(a: Color, b: Color): Double {

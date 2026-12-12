@@ -358,7 +358,7 @@ class SyncClient(
                         return@coroutineScope if (attempt.cancelled.isCompleted) {
                             PairResult.Cancelled
                         } else {
-                            PairResult.Failed("Can't reach $name. Check that Kainos Talk is open on it and both are on the same Wi-Fi.")
+                            PairResult.Failed("Can't reach $name. Check that Kainos Talk is open on it and both devices are on the same local network.")
                         }
                     }
                     socket.use {
@@ -376,6 +376,7 @@ class SyncClient(
                             is PcFrame.Denied -> return@coroutineScope PairResult.Failed(
                                 when (first.reason) {
                                     "version" -> "This phone and $name run different versions of Kainos Talk. Update both, then connect."
+                                    "tailnet" -> "Pair with $name on the same local network first. You can use Tailscale after pairing."
                                     "paired" -> "$name is connected to another phone. To connect this one instead, click that phone's name in the dock on $name, choose Connect another phone…, and try again here."
                                     else -> "$name refused to connect."
                                 },
@@ -848,7 +849,7 @@ class SyncClient(
         /** How long a reconnect looks for Wi-Fi or Ethernet once the PC has been reached without them. */
         private const val LAN_PROBE_MS = 500L
         internal const val CODE_MISMATCH_MESSAGE =
-            "The codes didn't match, so this phone didn't connect. Another device on this Wi-Fi may have answered. Try again."
+            "The codes didn't match, so this phone didn't connect. Another device on this network may have answered. Try again."
     }
 }
 

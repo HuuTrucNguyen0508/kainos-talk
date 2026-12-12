@@ -108,7 +108,7 @@ fun SetupScreen(hub: TalkHub) {
             Column(Modifier.padding(top = sp.xl)) {
                 Fact("Reads", "Notifications from your texting app: who a text is from, what it says and when.")
                 Fact("Ignores", "Notifications from every other app.")
-                Fact("Keeps", "Your texts on this phone and the computer you pair. Nothing goes through the internet and there is no account.")
+                Fact("Keeps", "Your texts on this phone and your paired computer. After pairing on the same local network, you can also connect over Tailscale.")
             }
             Text(
                 "Android needs two things from you",
