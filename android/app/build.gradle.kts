@@ -32,8 +32,8 @@ android {
         applicationId = "app.kainos.talk"
         minSdk = 33
         targetSdk = 36
-        versionCode = 12
-        versionName = "0.4.3"
+        versionCode = 13
+        versionName = "0.4.4"
         testInstrumentationRunner = "app.kainos.talk.KainosTestRunner"
     }
 
