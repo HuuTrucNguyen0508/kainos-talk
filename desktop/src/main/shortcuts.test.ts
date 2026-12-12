@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { shortcutFor, type KeyInput } from './shortcuts.ts';
+import { GLOBAL_KEYS, registerKeys, launchAction, shortcutFor, type KeyInput } from './shortcuts.ts';
 
 const press = (key: string, code: string, mods: Partial<KeyInput> = {}): KeyInput => ({
   type: 'keyDown', isComposing: false, key, code, control: false, meta: false, alt: false, shift: false, ...mods,
@@ -93,4 +93,31 @@ test('IME composition leaves Ctrl+J and Ctrl+Tab for the page', () => {
   const composing = { ...ctrl, isComposing: true };
   assert.equal(shortcutFor(press('j', 'KeyJ', composing), 'linux', 3), undefined);
   assert.equal(shortcutFor(press('Tab', 'Tab', composing), 'linux', 3), undefined);
+});
+
+test('the palette has a distinct shortcut, never during composition', () => {
+  const keys = { control: true, shift: true };
+  assert.deepEqual(shortcutFor(press('P', 'KeyP', keys), 'linux', 2), { kind: 'commands' });
+  assert.equal(shortcutFor(press('P', 'KeyP', { ...keys, isComposing: true }), 'linux', 2), undefined);
+  assert.equal(shortcutFor(press('p', 'KeyP', ctrl), 'linux', 2), undefined);
+});
+
+test('startup and second instances only navigate to enabled apps', () => {
+  const parse = (...args: string[]) => launchAction(['electron', '.', ...args], ['inbox', 'discord']);
+  assert.deepEqual(parse('--open', 'texts'), { kind: 'open', id: 'inbox' });
+  assert.deepEqual(parse('--open', 'Discord'), { kind: 'open', id: 'discord' });
+  assert.deepEqual(parse('--next-unread'), { kind: 'next-unread' });
+  assert.deepEqual(parse('--commands'), { kind: 'commands' });
+  for (const args of [['--open', 'gmail'], ['--open'], ['--open', 'https://example.com'], ['--', '--commands']]) assert.equal(parse(...args), undefined);
+});
+
+test('a conflict on the second global shortcut releases only the first', () => {
+  const released: string[] = [];
+  const noop = () => {};
+  const host = { register: (key: string) => key === GLOBAL_KEYS.commands, unregister: (key: string) => released.push(key) };
+  assert.equal(registerKeys(host, noop, noop), false);
+  assert.deepEqual(released, [GLOBAL_KEYS.commands]);
+  assert.equal(registerKeys({ ...host, register: () => true }, noop, noop), true);
+  assert.equal(registerKeys({ ...host, register: () => { throw Error('unavailable'); } }, noop, noop), false);
+  assert.equal(released.length, 1);
 });

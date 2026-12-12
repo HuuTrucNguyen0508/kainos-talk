@@ -522,10 +522,10 @@ async function clickInDock(app: ElectronApplication, page: Page, control: Locato
 const clickTab = (app: ElectronApplication, page: Page, id: ServiceId) => clickInDock(app, page, tab(page, id));
 const rightClickTab = (app: ElectronApplication, page: Page, id: ServiceId) => clickInDock(app, page, tab(page, id), 'right');
 /** A shortcut for phone feature checks that run with the dock lowered. */
-async function clickInLoweredDock(app: ElectronApplication, page: Page, control: Locator): Promise<void> {
+async function menuInLoweredDock(app: ElectronApplication, page: Page, control: Locator): Promise<void> {
   const lowered = await poll(async () => await dockLowered(page) && !(await dockBounds(app)), Boolean, 3000);
   if (!lowered) throw new Error('Expected the dock to be lowered before dispatching a click');
-  await control.dispatchEvent('click');
+  await control.dispatchEvent('contextmenu');
 }
 async function revealActiveDock(app: ElectronApplication, page: Page): Promise<void> {
   const frame = await page.evaluate(() => document.body.dataset.frame);
@@ -898,9 +898,76 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     smsPhone = await connectPaired(syncPort, deviceId);
     await poll(() => page.locator('#phone').innerText(), (t) => /Pixel 9/.test(t), 5000);
 
+    const panel = async () => {
+      const current = await poll(async () => app.windows().find((w) => w.url().endsWith('/renderer/panel.html')), Boolean, 5000);
+      if (!current) throw Error('Panel did not open');
+      await current.waitForSelector('nav [aria-pressed=true]', { timeout: 5000 });
+      return current;
+    };
+    await page.locator('#phone').click();
+    const controls = await panel();
+    check(await controls.locator('h1').innerText() === 'Pixel 9', 'phone button opens the connected device');
+    const sync = controls.locator('[data-id=clipboard]');
+    check(await sync.getAttribute('aria-checked') === 'false', 'a new phone starts with clipboard sharing off');
+    await app.evaluate(({ clipboard }) => clipboard.writeText('Before opt-in'));
+    await sleep(1300);
+    check(!smsPhone.frames.some((f) => f.t === 'clip'), 'nothing reaches a newly paired phone before opt-in');
+    await sync.click();
+    await controls.waitForSelector('[data-id=clipboard][aria-checked=true]');
+    await controls.screenshot({ path: join(verify, 'phone-panel.png') });
+    await app.evaluate(({ clipboard }) => clipboard.writeText('Shared by choice'));
+    check((await smsPhone.next('clip', 5000)).text === 'Shared by choice', 'the clipboard switch enables new copies');
+    await controls.keyboard.down('Escape');
+    await poll(async () => controls.isClosed(), Boolean, 3000);
+    check(controls.isClosed(), 'Escape closes the phone panel');
+    await sendKey(app, 'dock', 'P', ['control', 'shift']);
+    const commands = await panel();
+    await commands.waitForSelector('#search:focus', { timeout: 5000 });
+    await commands.screenshot({ path: join(verify, 'commands.png') });
+    await commands.keyboard.press('Enter');
+    await commands.waitForSelector('[data-tab="catch-up"][aria-pressed=true]');
+    check(await commands.locator('main p').isVisible(), 'Enter skips disabled next unread and opens the empty Catch up list');
+    await commands.locator('[data-tab=commands]').click();
+    // Ozone headless has no system shortcut broker. Exercise registration through the switch.
+    await app.evaluate(({ globalShortcut }) => {
+      const bindings = new Map<string, () => void>();
+      globalShortcut.register = (key, handler) => { bindings.set(key, handler); return true; };
+      globalShortcut.unregister = (key) => { bindings.delete(key); };
+      globalShortcut.isRegistered = (key) => bindings.has(key);
+    });
+    const globalKeys = commands.locator('[data-id=keys]');
+    await globalKeys.click();
+    await commands.waitForSelector('[data-id=keys][aria-checked=true]');
+    const bindings = () => app.evaluate(({ globalShortcut }) =>
+      ['Control+Alt+P', 'Control+Alt+J'].map((key) => globalShortcut.isRegistered(key)));
+    check((await bindings()).every(Boolean), 'enabling global shortcuts registers both actions');
+    await globalKeys.click();
+    await commands.waitForSelector('[data-id=keys][aria-checked=false]');
+    check(!(await bindings()).some(Boolean), 'disabling global shortcuts releases both actions');
+    await commands.locator('#search').focus();
+    await commands.keyboard.type('xyzzy');
+    check(await commands.locator('main p').isVisible(), 'empty palette search explains how to recover');
+    await commands.keyboard.press('Escape');
+    await commands.keyboard.type('stream');
+    check(await commands.locator('main button').count() === 1, 'typing filters the palette');
+    await commands.keyboard.down('Enter');
+    check(await poll(() => activeTab(page), (id) => id === 'streamroom', 5000) === 'streamroom', 'Enter switches apps from the palette');
+    const second = (...args: string[]) => execFileSync(packaged ?? electronPath, [
+      '--ozone-platform=headless', '--disable-gpu', ...(packaged ? [] : [desktop]), ...args,
+    ], {
+      env: offDesktop({ KAINOS_USER_DATA: profile, DBUS_SESSION_BUS_ADDRESS: bus!.address, KAINOS_SYNC_MDNS: '0', KAINOS_CALL_AUDIO: '0', KAINOS_BLOCK_EXTERNAL: '1' }),
+      timeout: 10_000, stdio: 'pipe',
+    });
+    second('--open', 'texts');
+    check(await poll(() => activeTab(page), (id) => id === 'inbox', 5000) === 'inbox', '--open texts reaches the existing window');
+
     // Ctrl+J: the next tab with something unread, wrapping round; alone unread, the tab stays.
     await inPage('streamroom', `document.title = '(3) Quiet room'; 1`);
     await poll(() => tabState(page, 'streamroom'), (t) => t === 'count:3', 5000);
+    second('--next-unread');
+    check(await poll(() => activeTab(page), (id) => id === 'streamroom', 5000) === 'streamroom', '--next-unread activates an unread app');
+    second('--open', 'texts');
+    await poll(() => activeTab(page), (id) => id === 'inbox', 5000);
     await press('dock', 'J');
     check((await poll(() => activeTab(page), (id) => id === 'streamroom', 5000)) === 'streamroom', 'Ctrl+J opens the next tab with something unread (Streamroom)');
     await press('streamroom', 'J');
@@ -935,7 +1002,7 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     // The tray: Open next unread, and the quiet choices.
     const items = await poll(trayItems, (all) => all.includes('Open next unread'), 5000);
     check(
-      JSON.stringify(items) === '["Show Kainos Talk","Open next unread","Send files to phone…","Quiet for 30 minutes","Quiet for 1 hour","Quiet until I turn it off","Quit Kainos Talk"]',
+      JSON.stringify(items) === '["Show Kainos Talk","Commands…","Catch up","Open next unread","Send files to phone…","Quiet for 30 minutes","Quiet for 1 hour","Quiet until I turn it off","Quit Kainos Talk"]',
       'the tray has Open next unread and the three quiet choices',
       JSON.stringify(items),
     );
@@ -1037,6 +1104,26 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
       && !(await trayTip()).includes('Quiet') && !(await trayItems()).includes('Turn off quiet')
       && saved().quiet === undefined, 'resume past the deadline clears quiet from the dock, tray, and saved state');
 
+    check(await clickTray('Catch up (3)'), 'tray lists the three held notifications');
+    const catchUp = await panel();
+    const summary = await catchUp.locator('main').innerText();
+    check(/Dad/.test(summary) && /Missed calls/.test(summary) && /Streamroom/.test(summary) && !/Quiet text|shh/.test(summary), 'Catch up groups messages, missed calls and sites without bodies', summary);
+    await catchUp.screenshot({ path: join(verify, 'catch-up.png') });
+    await catchUp.getByText('Dad', { exact: false }).first().click();
+    const thread = await poll(() => inPage<string>('inbox', `Array.from(document.querySelectorAll('.bubble'), b => b.innerText).join(' ')`), (body) => body.includes('Quiet text'), 5000);
+    check(thread.includes('Quiet text') && await activeTab(page) === 'inbox', 'catch-up opens the conversation');
+    check(await clickTray('Catch up (2)'), 'opening one group keeps the others');
+    const remaining = await panel();
+    await remaining.locator('[data-id=clear]').click();
+    await remaining.waitForSelector('main p');
+    check((await trayItems()).includes('Catch up'), 'dismissing held items clears the tray count');
+    await remaining.locator('[data-tab=commands]').click();
+    await remaining.locator('#search').fill('dad');
+    check((await remaining.locator('main').innerText()).includes('Open conversation'), 'the palette finds a recent conversation by name');
+    await remaining.keyboard.press('Escape');
+    await remaining.keyboard.down('Escape');
+    await activateTab(page, 'streamroom');
+
     // Turn off quiet: the moon goes, and the saved quiet with it.
     await clickTray('Quiet for 30 minutes');
     await poll(() => moonShown(page), Boolean, 5000);
@@ -1067,9 +1154,14 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     smsPhone = undefined;
     await shutdown(app);
   }
-  app = await launch(profile);
+  app = await launch(profile, { args: ['--commands'] });
   try {
     const page = await dock();
+    const restarted = await poll(async () => app.windows().find((w) => w.url().endsWith('/renderer/panel.html')), Boolean, 5000);
+    if (!restarted) throw Error('--commands did not open on startup');
+    await restarted.waitForSelector('#search');
+    check(await restarted.locator('#count').innerText() === '', 'catch-up history is empty on restart');
+    await restarted.keyboard.down('Escape');
     const kept = await poll(() => quietSaid(page), (q) => q !== null, 5000);
     check(kept === 'Quiet until you turn it off' && (await moonShown(page)), 'after a restart, quiet is still on until turned off', String(kept));
   } finally {
@@ -1893,6 +1985,12 @@ async function run(profile: string): Promise<void> {
     check(pcClipboard === 'Code 4821 from the phone', "the phone's clipboard text lands on the PC's clipboard", pcClipboard);
     await sleep(1500);
     check(!smsPhone.frames.some((frame) => frame.t === 'clip'), '... and is not sent back to the phone');
+    await page.locator('#phone').dispatchEvent('click');
+    const phonePanel = await poll(async () => app.windows().find((w) => w.url().endsWith('/renderer/panel.html')), Boolean, 5000);
+    if (!phonePanel) throw Error('Missing phone controls');
+    await phonePanel.locator('[data-id=clipboard]').click();
+    await phonePanel.waitForSelector('[data-id=clipboard][aria-checked=true]');
+    await phonePanel.keyboard.down('Escape');
     await app.evaluate(({ clipboard }) => clipboard.writeText('Copied on the PC'));
     const phoneClip = await smsPhone.next('clip', 5000);
     check(phoneClip.text === 'Copied on the PC', 'text copied on the PC reaches the phone', JSON.stringify(phoneClip));
@@ -1906,7 +2004,7 @@ async function run(profile: string): Promise<void> {
     const saved = join(profile, 'Downloads', 'Boarding pass.pdf');
     check(fileResult.ok && readFileSync(saved).equals(pass), 'a file shared from the phone lands in Downloads, byte for byte', JSON.stringify(fileResult));
     await lowerDock(app, 'inbox');
-    await clickInLoweredDock(app, page, page.locator('#phone'));
+    await menuInLoweredDock(app, page, page.locator('#phone'));
     await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Open Texts', 5000);
     const linkedItems = await menuItems(app);
     check(JSON.stringify(linkedItems) === '["Open Texts","Ring phone","Send files to phone…","Browse phone files…","Connect another phone…","Forget Pixel 9…"]', 'with the phone connected, its menu offers Ring phone, Send files to phone… and Browse phone files…', JSON.stringify(linkedItems));
@@ -1915,7 +2013,7 @@ async function run(profile: string): Promise<void> {
     smsPhone.answerRings = false;
     const ringNotesBefore = bus?.notifications.length ?? 0;
     const menusBefore = (await menus(app)).length;
-    await clickInLoweredDock(app, page, page.locator('#phone'));
+    await menuInLoweredDock(app, page, page.locator('#phone'));
     await poll(() => menus(app), (all) => all.length > menusBefore, 5000);
     await clickMenuItem(app, 'Ring phone');
     const refusedRing = await smsPhone.next('ring', 5000);
@@ -1942,7 +2040,7 @@ async function run(profile: string): Promise<void> {
     ];
     smsPhone.share(fakeFolders());
     const filesMenusBefore = (await menus(app)).length;
-    await clickInLoweredDock(app, page, page.locator('#phone'));
+    await menuInLoweredDock(app, page, page.locator('#phone'));
     await poll(() => menus(app), (all) => all.length > filesMenusBefore, 5000);
     await clickMenuItem(app, 'Browse phone files…');
     const filesWindow = await poll(async () => app.windows().find((w) => w.url().endsWith('/renderer/phone-files.html')), Boolean, 10_000);
@@ -2018,7 +2116,7 @@ async function run(profile: string): Promise<void> {
       await pickTheme(app, page, 'Match system');
       await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('/renderer/phone-files.html'))?.minimize());
       const reopenMenuCount = (await menus(app)).length;
-      await clickInLoweredDock(app, page, page.locator('#phone'));
+      await menuInLoweredDock(app, page, page.locator('#phone'));
       await poll(() => menus(app), (all) => all.length > reopenMenuCount, 5000);
       await clickMenuItem(app, 'Browse phone files…');
       const restored = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
@@ -3142,7 +3240,7 @@ async function run(profile: string): Promise<void> {
     await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Always show the dock', 5000);
     const dockOptions = await menuItems(app);
     check(
-      JSON.stringify(dockOptions) === '["Always show the dock","(Hidden services)","Choose apps…","Theme","Quiet","Start at login","(Send files to phone…)","Send copied text to the phone","Folder for phone files (Downloads)…"]',
+      JSON.stringify(dockOptions) === '["Always show the dock","(Hidden services)","Choose apps…","Commands…","Catch up","Theme","Quiet","Start at login","(Send files to phone…)","Send copied text to the phone","Folder for phone files (Downloads)…"]',
       'the Kainos mark opens the dock options: Always show the dock, Hidden services, Choose apps…, Theme, Quiet, Start at login, then Send files to phone… (greyed out, the phone is away), Send copied text to the phone, and the folder for phone files',
       JSON.stringify(dockOptions),
     );
@@ -3222,7 +3320,7 @@ async function run(profile: string): Promise<void> {
     smsPhone.share(fakeFolders());
     await poll(() => page.locator('#phone').innerText(), (t) => /Pixel 9\s*connected/.test(t), 5000);
     await revealActiveDock(app, page);
-    await clickInDock(app, page, page.locator('#phone'));
+    await clickInDock(app, page, page.locator('#phone'), 'right');
     await poll(() => menus(app), (all) => all.at(-1)?.labels.includes('Browse phone files…') === true, 5000);
     await clickMenuItem(app, 'Browse phone files…');
     const openFiles = await poll(async () => app.windows().find((w) => w.url().endsWith('/renderer/phone-files.html')), Boolean, 5000);
@@ -3233,7 +3331,7 @@ async function run(profile: string): Promise<void> {
     await poll(() => page.locator('#phone').innerText(), (t) => t.includes('not connected'), 5000);
 
     await revealActiveDock(app, page);
-    await clickInDock(app, page, page.locator('#phone'));
+    await clickInDock(app, page, page.locator('#phone'), 'right');
     await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Open Texts', 5000);
     const phoneItems = await menuItems(app);
     check(JSON.stringify(phoneItems) === '["Open Texts","(Ring phone)","(Send files to phone…)","(Browse phone files…)","Connect another phone…","Forget Pixel 9…"]', 'the phone island opens Open Texts, Ring phone, Send files to phone… and Browse phone files… (greyed out, the phone is away), Connect another phone… and Forget this phone', JSON.stringify(phoneItems));
@@ -3595,7 +3693,7 @@ async function run(profile: string): Promise<void> {
       const full = (await revealDock(app, page, 'messenger'))!;
       await clickInDock(app, page, page.locator('#dock-options'));
       await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Always show the dock', 5000);
-      check(JSON.stringify(await menuItems(app)) === '["Always show the dock","(Hidden services)","Choose apps…","Theme","Quiet","Start at login","(Send files to phone…)","Send copied text to the phone","Folder for phone files (Downloads)…"]', 'with nothing hidden, Hidden services is there but greyed out', JSON.stringify(await menuItems(app)));
+      check(JSON.stringify(await menuItems(app)) === '["Always show the dock","(Hidden services)","Choose apps…","Commands…","Catch up","Theme","Quiet","Start at login","(Send files to phone…)","Send copied text to the phone","Folder for phone files (Downloads)…"]', 'with nothing hidden, Hidden services is there but greyed out', JSON.stringify(await menuItems(app)));
       await rightClickTab(app, page, 'messenger');
       await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Reload Messenger', 5000);
       await clickMenuItem(app, 'Hide from dock');

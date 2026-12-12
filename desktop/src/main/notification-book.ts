@@ -37,11 +37,11 @@ export class NotificationBook<T extends Closable> {
     return true;
   }
 
-  /** Notification `id` will never be shown. */
-  abandon(sender: number, id: number): void {
+  /** Drop a pending notification. A page may already have withdrawn it. */
+  abandon(sender: number, id: number): boolean {
     const key = `${sender}:${id}`;
-    this.#pending.delete(key);
-    this.#cancelled.delete(key);
+    const pending = this.#pending.delete(key);
+    return !this.#cancelled.delete(key) && pending;
   }
 
   /** The page closed notification `id`. */

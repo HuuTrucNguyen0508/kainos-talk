@@ -12,6 +12,7 @@ export interface KeyInput {
 }
 
 export type Shortcut =
+  | { readonly kind: 'commands' }
   /** Ctrl+1..9 (Cmd on macOS): the tab in that place in the dock, hidden services skipped. */
   | { readonly kind: 'service'; readonly index: number }
   /** Ctrl+Q (Cmd+Q on macOS). */
@@ -40,6 +41,7 @@ export function shortcutFor(input: KeyInput, platform: NodeJS.Platform, serviceC
   const plain = !input.control && !input.meta;
   if (input.key === 'F5' && (plain || command)) return { kind: 'reload', ignoreCache: input.shift || command };
   if (command && input.key.toLowerCase() === 'r') return { kind: 'reload', ignoreCache: input.shift };
+  if (command && input.shift && input.key.toLowerCase() === 'p') return { kind: 'commands' };
   if (input.shift) return undefined;
   if (input.key === 'Tab') return input.control && !input.meta ? { kind: 'last-tab' } : undefined;
   if (plain) return input.key === 'F6' ? { kind: 'switch-pane' } : undefined;
@@ -50,4 +52,36 @@ export function shortcutFor(input: KeyInput, platform: NodeJS.Platform, serviceC
   if (digit === undefined) return undefined;
   const index = Number(digit) - 1;
   return index < serviceCount ? { kind: 'service', index } : undefined;
+}
+
+export type LaunchAction = { kind: 'next-unread' | 'commands' } | { kind: 'open'; id: string };
+
+export function launchAction(args: readonly string[], enabled: readonly string[]): LaunchAction | undefined {
+  for (const [index, arg] of args.entries()) {
+    if (arg === '--') break;
+    if (arg === '--next-unread') return { kind: 'next-unread' };
+    if (arg === '--commands') return { kind: 'commands' };
+    if (arg === '--open') {
+      const value = args[index + 1]?.toLowerCase();
+      const id = value === 'texts' ? 'inbox' : value;
+      return id && enabled.includes(id) ? { kind: 'open', id } : undefined;
+    }
+  }
+  return undefined;
+}
+
+export const GLOBAL_KEYS = { commands: 'Control+Alt+P', next: 'Control+Alt+J' };
+
+type ShortcutHost = Pick<Electron.GlobalShortcut, 'register' | 'unregister'>;
+
+export function registerKeys(host: ShortcutHost, commands: () => void, next: () => void): boolean {
+  let first = false;
+  try {
+    first = host.register(GLOBAL_KEYS.commands, commands);
+    if (first && host.register(GLOBAL_KEYS.next, next)) return true;
+  } catch {
+    // The desktop may refuse global shortcuts altogether.
+  }
+  if (first) host.unregister(GLOBAL_KEYS.commands);
+  return false;
 }

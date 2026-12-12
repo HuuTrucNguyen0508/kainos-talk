@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Kainos Talk</title>
+    <link rel="stylesheet" href="panel.css" />
+    <script src="panel.js" defer></script>
+  </head>
+  <body>
+    <nav aria-label="Kainos Talk">
+      <button data-tab="commands">Commands</button>
+      <button data-tab="phone">Phone</button>
+      <button data-tab="catch-up">Catch up<span id="count"></span></button>
+    </nav>
+    <header>
+      <h1></h1>
+      <p id="detail"></p>
+      <input id="search" type="search" placeholder="Find an app or action" aria-label="Find an app or action" autocomplete="off" />
+    </header>
+    <main aria-label="Actions"></main>
+    <footer><span id="status" role="status"></span><span>Esc to close</span></footer>
+  </body>
+</html>
