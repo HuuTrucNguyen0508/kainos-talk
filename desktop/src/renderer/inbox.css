@@ -1009,6 +1009,14 @@ mark.match {
   border-top: 1px solid var(--rail-edge);
   counter-increment: step;
 }
+@media (max-height: 480px) {
+  .steps {
+    margin-block: 2px;
+  }
+  .steps li {
+    padding-block: 9px;
+  }
+}
 .steps li::before {
   content: counter(step);
   display: grid;
