@@ -76,6 +76,13 @@ test('without the page counter the title decides', () => {
   assert.deepEqual(unreadFromPage({ kind: 'marker' }, { scope: false, text: '5' }), { kind: 'marker' });
 });
 
+test('the Inbox counter must be a complete number, even when the title has a count', () => {
+  const title = unreadFromTitlePrefix('(4) Archive | Proton Mail');
+  for (const text of ['7) leftover', '•', '1,234,567,890,123,456,789']) {
+    assert.deepEqual(unreadFromPage(title, { scope: true, text }), { kind: 'none' }, text);
+  }
+});
+
 test('Proton reads its Inbox counter; the others have none', () => {
   assert.deepEqual(findService('proton-mail')!.unreadCounter, {
     scope: '[data-testid="navigation-link:inbox"]',
