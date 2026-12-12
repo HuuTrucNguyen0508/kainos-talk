@@ -1,14 +1,19 @@
 package app.kainos.talk.ui
 
+import android.Manifest.permission
+import android.app.Application
 import android.content.Intent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
+import androidx.test.core.app.ApplicationProvider
 import app.kainos.talk.sync.SyncStatus
 import app.kainos.talk.ui.talk.TalkApp
 import app.kainos.talk.ui.theme.KainosTheme
@@ -18,6 +23,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.ParameterizedRobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -71,8 +77,28 @@ class ScreenshotTest(private val dark: Boolean, private val fontScale: Float) {
 
     @Test
     fun connectPcPaired() {
-        onlyAtNormalScale()
         shoot("connect_pc_paired", { TalkApp(FakeTalkHub(), FakeSync(SyncStatus.Connected("studio-desktop"))) })
+    }
+
+    @Test
+    fun pairedFilesAtLargeType() {
+        assumeTrue(fontScale == 2f)
+        val sync = FakeSync(SyncStatus.Connected("studio-desktop"))
+        shoot("connect_pc_files", { TalkApp(FakeTalkHub(), sync) }) {
+            compose.onNodeWithText("Forget this computer").performScrollTo()
+        }
+    }
+
+    @Test
+    fun connectPcWithContactsOff() {
+        onlyAtNormalScale()
+        shadowOf(ApplicationProvider.getApplicationContext<Application>()).grantPermissions(
+            permission.READ_SMS, permission.SEND_SMS, permission.READ_PHONE_STATE,
+            permission.READ_CALL_LOG, permission.ANSWER_PHONE_CALLS, permission.CALL_PHONE,
+            permission.POST_NOTIFICATIONS,
+        )
+        val sync = FakeSync(SyncStatus.Connected("studio-desktop", viaTailnet = true))
+        shoot("connect_pc_contacts_off", { TalkApp(FakeTalkHub(), sync) })
     }
 
     @Test

@@ -44,6 +44,7 @@ export interface AppState {
   readonly welcomed: boolean;
   /** Text copied on the PC goes to the phone's clipboard. Text from the phone always lands. */
   readonly sendClipboard: boolean;
+  readonly globalKeys?: boolean;
   /** The folder the user chose for files from the phone; without one they go to ~/Downloads. */
   readonly receiveFolder?: string;
   /** Folders backed up to Proton Drive while its tab is on. */
@@ -89,7 +90,7 @@ export function defaultState(serviceIds: readonly string[], rules: StateRules = 
     streamroom: DEFAULT_SERVERS,
     enabledServiceIds: [],
     welcomed: false,
-    sendClipboard: true,
+    sendClipboard: false,
     driveBackupFolders: [],
   };
 }
@@ -164,7 +165,8 @@ export function parseAppState(raw: unknown, serviceIds: readonly string[], rules
     enabledServiceIds,
     // A state saved before the welcome existed belongs to someone who already set Kainos up.
     welcomed: Array.isArray(raw.enabledServiceIds) ? raw.welcomed === true : true,
-    sendClipboard: raw.sendClipboard !== false,
+    sendClipboard: raw.sendClipboard === true,
+    ...(raw.globalKeys === true && { globalKeys: true }),
     ...(typeof raw.receiveFolder === 'string' && isAbsolute(raw.receiveFolder) && { receiveFolder: raw.receiveFolder }),
     driveBackupFolders: parseFolders(raw.driveBackupFolders),
     ...(parseFolders(raw.driveBackupSkipped).length > 0 && { driveBackupSkipped: parseFolders(raw.driveBackupSkipped) }),

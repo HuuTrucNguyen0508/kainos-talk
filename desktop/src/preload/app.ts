@@ -15,6 +15,7 @@ const api: KainosApi = {
   openServiceMenu: (serviceId, at) => ipcRenderer.send(Channel.openServiceMenu, serviceId, at),
   onFocusDock: (listener) => ipcRenderer.on(Channel.focusDock, () => listener()),
   openBarMenu: (at) => ipcRenderer.send(Channel.openBarMenu, at),
+  openPhone: () => ipcRenderer.send(Channel.openPhone),
   openPhoneMenu: (at) => ipcRenderer.send(Channel.openPhoneMenu, at),
   onFrame: (listener) => ipcRenderer.on(Channel.dockFrame, (_event, frame: DockFrame) => listener(frame)),
   reportSize: (size) => ipcRenderer.send(Channel.dockSize, size),

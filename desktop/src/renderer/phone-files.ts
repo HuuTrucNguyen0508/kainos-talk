@@ -169,7 +169,7 @@ function emptyState(): { title: string; body: string; action?: string } | undefi
   if (phone.kind === 'unsupported') return { title: `${name} can't share folders yet`, body: 'Update Kainos Talk on the phone, then add folders in Connect to PC.' };
   if (view.loaded.kind === 'failed') return { title: "This folder can't be opened", body: sentence(view.loaded.error), action: 'Back to shared folders' };
   if (view.loaded.kind !== 'ready' || view.loaded.listing.total > 0) return undefined;
-  if (view.trail.length === 0) return { title: 'No folders are shared yet', body: 'On the phone, open Kainos Talk, choose Connect to PC, and add folders under Folders the PC can open.' };
+  if (view.trail.length === 0) return { title: 'No folders are shared yet', body: 'Open Kainos Talk on your phone. Under Shared folders, tap Add folder.' };
   return { title: 'This folder is empty', body: 'Nothing in it is on the phone right now.' };
 }
 

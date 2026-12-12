@@ -211,17 +211,19 @@ const narrow = matchMedia('(max-width: 1499px)');
 // --- Setup screens: waiting for a phone, or a phone asking to pair ---
 
 function renderSetup(s: SmsState): void {
+  const setup = el('div', 'setup');
   const card = el('section', 'card');
+  const heading = el('h1');
+  heading.append(mark('mark mark-large'), s.pairing ? `${s.pairing.device} wants to connect` : 'Connect your phone');
+  card.append(heading);
+  setup.append(card);
   if (s.pairing) {
-    card.append(
-      el('h1', '', `${s.pairing.device} wants to connect`),
-      el('p', '', 'Check that your phone shows the same code. Confirm on both: Connect here, Codes match on the phone.'),
-    );
+    card.append(el('p', '', 'Compare the codes on both screens. If they match, select Connect here and tap Codes match on your phone.'));
     const code = el('div', 'pair-code', groupCode(s.pairing.code));
     code.setAttribute('aria-label', `Code ${s.pairing.code.split('').join(' ')}`);
     if (s.pairing.pcAccepted) {
       card.append(code, el('p', '', s.pairing.phoneConfirmed ? 'Connecting…' : 'Waiting for the phone: press Codes match there.'), el('div', 'signal'));
-      root.replaceChildren(wrap(card));
+      root.replaceChildren(setup);
       return;
     }
     // What the phone says before Connect is pressed here is not shown: any device can say it.
@@ -233,36 +235,34 @@ function renderSetup(s: SmsState): void {
     const actions = el('div', 'actions');
     actions.append(accept, refuse);
     card.append(code, actions);
-    root.replaceChildren(wrap(card));
+    root.replaceChildren(setup);
     accept.focus();
     return;
   }
 
-  card.append(
-    el('h1', '', 'Connect your phone'),
-    el('p', '', 'Your texts (SMS and RCS) come from the Kainos Talk app on your Android phone, over your home network. Nothing goes through the internet.'),
-  );
+  card.append(el('p', '', 'Pair your Android phone to read and reply to texts here.'));
   const steps = el('ol', 'steps');
   const step = (...parts: (string | Node)[]) => {
     const li = el('li');
-    li.append(...parts);
+    const instruction = el('span');
+    instruction.append(...parts);
+    li.append(instruction);
     steps.append(li);
   };
-  step('Put the phone on the same Wi-Fi as this computer.');
-  step('In Kainos Talk on the phone, open the menu and choose ', el('strong', '', 'Connect to PC'), '.');
-  step('Pick ', el('strong', '', s.name), ' from the list.');
-  step('Check the code, then connect on this screen.');
+  step('Connect your phone and computer to the same Wi-Fi.');
+  step(
+    'Open ', el('strong', '', 'Kainos Talk'), ' on your phone. Follow the setup steps, then select this computer.',
+    el('bdi', 'computer-name', s.name),
+  );
+  step('Compare the codes. Confirm on both screens only if they match.');
   card.append(steps);
   if (!s.listening.ok) card.append(el('p', 'problem', `Kainos Talk can't listen for your phone: ${s.listening.error}.`));
-  else card.append(el('p', '', 'Waiting for your phone…'), el('div', 'signal'));
-  root.replaceChildren(wrap(card));
-}
-
-function wrap(card: HTMLElement): HTMLElement {
-  const setup = el('div', 'setup');
-  card.prepend(mark('mark mark-large'));
-  setup.append(card);
-  return setup;
+  else {
+    const help = el('p');
+    help.append(el('strong', '', 'Computer not listed?'), ' Check that both devices are on the same Wi-Fi and that the firewall on this computer allows Kainos Talk on your local network.');
+    card.append(el('p', 'waiting', 'Waiting for your phone…'), help);
+  }
+  root.replaceChildren(setup);
 }
 
 // --- Texts: people on the left, the open conversation in the middle, notices on the right ---
@@ -574,7 +574,7 @@ function renderLists(s: SmsState): void {
   t.noticeRows.replaceChildren(...(shownNotices.length ? shownNotices.map(noticeItem) : [noMatch('Codes, deliveries and other automated texts land here.')]));
   const shownCalls = matchingCalls(s.calls, query);
   t.callRows.replaceChildren(
-    ...(shownCalls.length ? shownCalls.map((entry) => callRow(entry, s)) : [noMatch('No calls yet. To see them here, allow calls in Connect to PC on the phone.')]),
+    ...(shownCalls.length ? shownCalls.map((entry) => callRow(entry, s)) : [noMatch('No calls yet. To see them here, allow calls in Kainos Talk on your phone.')]),
   );
   if (focused?.key) t.shell.querySelector<HTMLElement>(`button[data-key="${CSS.escape(focused.key)}"]`)?.focus();
   else if (focused?.call) t.shell.querySelector<HTMLElement>(`button[data-call="${CSS.escape(focused.call)}"]`)?.focus();
@@ -695,7 +695,7 @@ function contactPicker(input: HTMLInputElement, labelText: string, onPick?: () =
   list.hidden = true;
   const field = el('div', 'picker');
   field.append(input, list);
-  const hint = el('p', 'field-hint', 'To pick people by name, allow contacts in Connect to PC on your phone.');
+  const hint = el('p', 'field-hint', 'To find people by name, allow contacts access for Kainos Talk on your phone.');
   hint.id = `${input.id}-hint`;
   hint.hidden = true;
   input.setAttribute('role', 'combobox');
@@ -983,7 +983,7 @@ function renderNewText(s: SmsState, middle: HTMLElement): void {
   const total = s.conversations.length;
   middle.querySelector('.lead')!.textContent = total
     ? `Or pick a conversation on the left. ${s.phone?.name ?? 'Your phone'} has sent ${total} conversation${total === 1 ? '' : 's'}.`
-    : 'No texts yet. They appear on the left as they arrive on your phone; to see older ones, allow texts and contacts in Connect to PC on the phone.';
+    : 'No texts yet. New texts appear on the left as they arrive on your phone. To see older SMS messages, give Kainos Talk access to SMS on your phone.';
   const send = middle.querySelector<HTMLButtonElement>('.send')!;
   const note = middle.querySelector<HTMLParagraphElement>('.composer-note')!;
   const body = middle.querySelector<HTMLTextAreaElement>('#new-body')!;

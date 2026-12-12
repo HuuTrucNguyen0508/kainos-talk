@@ -48,9 +48,10 @@ function harness() {
     const module = { exports: {} };
     ${buildSync({entryPoints: [fileURLToPath(new URL('./notifications.ts', import.meta.url))], bundle:true, write:false, platform:'node', format:'cjs', external:['electron']}).outputFiles[0]!.text}
     const runtime = { service: { id: 'test', iconHosts: ['example.org'] } };
-    module.exports.forwardNotifications({ runtimeFor: () => runtime, isMuted: () => muted, quiet: () => quiet, ringing: () => ringing, fallbackIcon: {}, focusService() {} });
+    const held = [];
+    module.exports.forwardNotifications({ held: (id) => held.push(id), runtimeFor: () => runtime, isMuted: () => muted, quiet: () => quiet, ringing: () => ringing, fallbackIcon: {}, focusService() {} });
     ${transformSync(readFileSync(new URL('../preload/service.ts', import.meta.url), 'utf8').split('/** Main passes')[0]!.replace(/^import .*;$/gm, '').replace("import type { CounterReading } from '../shared/unread.ts';", ''), {loader:'ts'}).code}
-    return { create: (options = {}) => new window.Notification('hello', options), live: () => window.Notification.live.size,
+    return { held, create: (options = {}) => new window.Notification('hello', options), live: () => window.Notification.live.size,
       dismiss: () => natives.at(-1).close(), release, requests, natives, emitted, mute: () => muted = true, destroy: () => destroyed = true,
       handled: () => handling, setQuiet: (on) => quiet = on ? { user: { kind: 'manual' }, sharing: false } : undefined, ring: (on) => ringing = on };
   })()`, {
@@ -74,6 +75,7 @@ test('native dismissal, tag replacement, muted rejection and close during icon l
   assert.equal(h.live(), 0);
   assert.equal(closed, 1000);
   h.mute(); h.create(); await tick();
+  assert.equal(h.held.length, 0);
   assert.equal(h.live(), 0);
   const pending = harness();
   pending.create({ icon:'https://example.org/avatar' }).close();
@@ -111,6 +113,7 @@ test('during quiet a page notification is held back, unless its page rings for a
   await new Promise((resolve) => setTimeout(resolve, 1800));
   assert.equal(h.natives.length, 0);
   assert.equal(closed, 1, 'the page is told it closed');
+  assert.deepEqual([...h.held], ['test']);
   assert.equal(JSON.stringify(h.emitted.map(({ quiet, notification }: { quiet: boolean; notification: unknown }) => ({ quiet, shown: notification !== undefined }))), '[{"quiet":true,"shown":false}]');
   // Ringing already: shown at once.
   h.ring(true);
@@ -129,6 +132,7 @@ test('during quiet a page notification is held back, unless its page rings for a
   setTimeout(() => h.setQuiet(false), 300);
   await new Promise((resolve) => setTimeout(resolve, 600));
   assert.equal(h.natives.length, 3);
+  assert.deepEqual([...h.held], ['test'], 'calls and notifications delivered after Quiet do not enter catch-up');
 });
 
 test('a notification closed during ringing grace stays closed when ringing starts', async () => {

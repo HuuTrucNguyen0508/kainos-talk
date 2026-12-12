@@ -5,7 +5,7 @@ import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
@@ -28,8 +28,7 @@ import app.kainos.talk.ui.theme.switchboard
 import kotlinx.coroutines.delay
 
 /**
- * The whole app: setup until notification access is on, then Connect to PC. After pairing the
- * phone is a background bridge for texts; this screen only shows the link and what would stop it.
+ * Show setup until notification access is on, then pairing or the paired phone controls.
  */
 @Composable
 fun TalkApp(hub: TalkHub, sync: SyncControl) {
@@ -37,7 +36,7 @@ fun TalkApp(hub: TalkHub, sync: SyncControl) {
     if (!access.listenerGranted) {
         SetupScreen(hub)
     } else {
-        ConnectPcScreen(sync, warning = { KeepRunning(hub) })
+        ConnectPcScreen(sync, access.appInfoSettings, warning = { KeepRunning(hub) })
     }
 }
 
@@ -77,7 +76,7 @@ private fun KeepRunning(hub: TalkHub) {
                 "Android turned it off, often after an update. Turn Kainos Talk's notification access off, then on again."
             },
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.lg)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.lg)) {
                 LinkButton("Open notification access", onClick = { open(access.listenerDetailSettings, access.listenerListSettings) })
                 if (access.autostartSettings != null) LinkButton("Autostart", onClick = { open(access.autostartSettings) })
             }
@@ -86,7 +85,7 @@ private fun KeepRunning(hub: TalkHub) {
             title = "Let Kainos Talk run in the background",
             body = "Otherwise the phone may stop it to save battery, and new texts stop reaching your computer.",
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.lg)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.lg)) {
                 LinkButton("Allow", onClick = { open(*access.backgroundSettings.toTypedArray(), access.appInfoSettings) })
                 if (access.autostartSettings != null) LinkButton("Autostart", onClick = { open(access.autostartSettings) })
             }

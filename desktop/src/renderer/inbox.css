@@ -962,23 +962,30 @@ mark.match {
 /* ---------- Setup: waiting for a phone, or a phone asking to pair ---------- */
 
 .setup {
-  display: grid;
-  place-items: center;
+  display: flex;
+  overflow: auto;
   height: 100%;
-  padding: 32px;
+  padding: clamp(16px, 4vh, 32px);
 }
 .card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   justify-items: start;
-  width: min(100%, 32rem);
+  width: min(100%, 34rem);
+  min-width: 0;
+  margin: auto;
+  overflow-wrap: anywhere;
 }
 .mark-large {
-  width: 56px;
-  height: 56px;
-  margin-bottom: 8px;
+  flex: none;
+  width: 44px;
+  height: 44px;
 }
 .card h1 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   font-size: 28px;
   line-height: 1.2;
   letter-spacing: -0.01em;
@@ -987,29 +994,61 @@ mark.match {
   color: var(--ink-soft);
 }
 .steps {
-  display: grid;
-  gap: 8px;
-  margin-top: 10px;
+  width: 100%;
+  margin: 8px 0;
+  border-bottom: 1px solid var(--rail-edge);
+  font-size: 16px;
   counter-reset: step;
 }
 .steps li {
   display: grid;
-  grid-template-columns: 28px 1fr;
-  gap: 10px;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 14px;
   align-items: start;
+  padding: 14px 0;
+  border-top: 1px solid var(--rail-edge);
   counter-increment: step;
+}
+@media (max-height: 480px) {
+  .steps {
+    margin-block: 2px;
+  }
+  .steps li {
+    padding-block: 9px;
+  }
 }
 .steps li::before {
   content: counter(step);
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
-  border: 1.5px solid var(--accent);
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
-  color: var(--ink);
-  font-size: 13px;
+  background: var(--rail);
+  color: var(--accent);
+  font-size: 15px;
   font-weight: 700;
+}
+.computer-name {
+  display: block;
+  margin-top: 4px;
+  color: var(--accent);
+  font-size: 19px;
+  font-weight: 700;
+}
+.card .waiting {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink);
+  font-weight: 700;
+}
+.waiting::before {
+  content: '';
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
 }
 .pair-code {
   margin: 12px 0 4px;
@@ -1021,6 +1060,7 @@ mark.match {
 }
 .actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   margin-top: 12px;
 }
@@ -1064,6 +1104,7 @@ mark.match {
     animation: none;
   }
   .signal::after {
+    animation: none;
     width: 100%;
     opacity: 0.45;
   }

@@ -16,6 +16,7 @@ pnpm install                     # also downloads the Electron binary
 pnpm --filter desktop start      # build, then open the app
 pnpm --filter desktop build      # bundle into desktop/dist
 pnpm --filter desktop test       # unit tests (node:test)
+pnpm --filter desktop test:browser  # pairing and Proton fixtures in headless Playwright Chromium
 pnpm --filter desktop typecheck
 pnpm --filter desktop smoke      # off-screen end-to-end check against the live services
 pnpm --filter desktop install-launcher  # add Kainos Talk to your app launcher (this user)
@@ -34,6 +35,41 @@ which the test reads to check that notifications arrive. Outside links are repor
 opened (`KAINOS_BLOCK_EXTERNAL=1`). It needs `dbus-daemon`, `dbus-send` and Python 3 with
 PyGObject, plus network access. Screenshots go to `.verify/` (git-ignored), or to
 `KAINOS_VERIFY_DIR` when set.
+
+## Phone and commands
+
+Press **Ctrl+Shift+P** in Kainos Talk or choose **Commands…** from the tray or dock menu.
+Search enabled apps, actions and the 50 most recent text conversations by name. Use the arrow
+keys and Enter, or click a result. Escape clears a search, then closes the window.
+
+Click the phone on the dock to pair it or open its controls. Right-click for the shortcut menu.
+**Copy from PC to phone** sends newly copied text automatically while connected. It starts off for
+each new pairing. Existing pairings keep the saved setting. The Android **Send clipboard to PC**
+tile still works independently.
+
+**Catch up** groups notifications held during Quiet by website, text conversation and missed
+calls. Backup notices go under Proton Drive. Muted services stay out. When Quiet ends, a single
+notice offers to open the list. You can also open it from the tray or dock menu. Opening a row
+removes it. **Dismiss all** leaves the apps’ unread counts alone. Kainos keeps only counts and
+destinations for the latest 100 groups in memory. Quitting clears them.
+
+## Outside the window
+
+On Wayland, including Hyprland, assign shortcuts in your desktop settings using the commands
+below. On Windows and X11 you can also turn on **Global shortcuts** in Commands for Ctrl+Alt+P
+to open Commands and Ctrl+Alt+J to open the next unread tab. If either registration fails,
+Kainos leaves both off. Use the path to your AppImage, installed executable or
+`desktop/bin/kainos-talk` in place of `kainos-talk`.
+
+```sh
+kainos-talk --commands
+kainos-talk --next-unread
+kainos-talk --open texts
+kainos-talk --open discord
+```
+
+`--open` accepts an enabled service ID. Other examples include `whatsapp`, `proton-mail` and
+`proton-drive`. A second launch sends the action to the running window.
 
 ## Layout
 
@@ -256,21 +292,14 @@ PyGObject, plus network access. Screenshots go to `.verify/` (git-ignored), or t
     the PC, so this one is required too). Over Tailscale, 48090/tcp must also be open on the
     Tailscale interface; Tailscale's own Linux firewall rules accept everything on `tailscale0`
     ahead of ufw, so on Linux nothing more is usually needed.
-  - Pairing: the phone shows a 6-digit code, the Texts page shows the same one, and it completes
-    only when the user confirms on both (Codes match on the phone, Connect on the PC). The code
-    covers both devices' certificates, so a device in the middle shows a different code, unless it
-    tries about a million nonces of its own first: neither side commits to its nonce before seeing
-    the other's (a known gap, for a later protocol version). While a phone is paired, the PC
-    turns away any other phone asking to pair, unless the user chose **Connect another phone…** in
-    the phone island's menu in the last two minutes.
-  - Trust is mutual TLS with pinned certificates, as in Kainos Player: the phone has its own key
-    in Android's key store, and each side accepts only the certificate it paired with. No shared
-    secret exists. The PC keeps the phone's certificate fingerprint (`sms-sync/phone.json`).
-    Protocol 2; a phone paired under protocol 1 (a secret) pairs again once.
-  - The protocol is version 6 (`SYNC_VERSION`). An older phone build also sends mail and chats of other apps
-    (`mail`, `mailRemoved`, and a `conversation` whose `source` is not `sms`); the PC reads and
-    drops them without closing the connection. Only a conversation with no `source`, or `sms`,
-    is kept.
+  - Pair on the local network first. Select this computer in the phone app, compare the six
+    digits and confirm on both devices. To replace the paired phone, select **Connect another
+    phone…** in the Phone panel. The PC accepts pairing requests for two minutes.
+  - Both devices use mutual TLS with pinned certificates. Android keeps its private key in
+    the Android Keystore. The PC stores the paired phone’s certificate fingerprint in
+    `sms-sync/phone.json`. Both devices use protocol 7. The features
+    each side advertises determine which controls are available. See
+    [the protocol plan](../docs/protocol-7-plan.md).
   - Pictures (MMS from the SMS inbox, and pictures from chat notifications such as RCS) are
     fetched one at a time when the thread shows them (`getImage`) and cached in memory.
   - Texts are held in memory only. On each connection the PC's welcome lists a hash of every
@@ -285,7 +314,8 @@ PyGObject, plus network access. Screenshots go to `.verify/` (git-ignored), or t
 - **Unread counts** come from the page title ("(3) …", "(99+) …", "• …"). Proton's title only
   counts the open folder, so for Proton the preload reads the Inbox counter in the page's
   sidebar and falls back to the title when that element is missing. The selector comes from
-  Ferdium's Proton recipe and has not been checked against a signed-in page yet.
+  Ferdium's Proton recipe. The browser test uses a local fixture. A signed-in Inbox still needs
+  verification.
 - **Popups.** Only captcha and sign-in hosts (`popupHosts`) open in a popup, which shares the
   service's login and shows its host in the title. A popup that heads anywhere else closes,
   and the page opens in the system browser. Blank popups are refused. Discord's account
@@ -303,7 +333,7 @@ PyGObject, plus network access. Screenshots go to `.verify/` (git-ignored), or t
   the dock's service order and hidden services, the hibernating services, each website's
   **In the background** choice, Streamroom's
   server, added addresses and this PC's port, the apps switched on, whether they have been
-  chosen, and quiet (with its end time, or until turned off).
+  chosen, clipboard sharing, global shortcuts and Quiet (with its end time, or until turned off).
 - **Quiet** holds back Kainos' desktop notifications for a while: the tabs' own, texts, missed
   calls and backup notices. The tray and the Kainos mark's menu offer **Quiet for 30 minutes**,
   **Quiet for 1 hour**, **Quiet until I turn it off** and, while it is on, **Turn off quiet**.

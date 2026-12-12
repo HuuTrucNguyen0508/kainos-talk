@@ -150,7 +150,7 @@ if (counter) {
   setInterval(() => {
     const reading: CounterReading = {
       scope: document.querySelector(counter.scope) !== null,
-      text: document.querySelector(counter.count)?.textContent ?? null,
+      text: document.querySelector(counter.count)?.textContent?.trim() ?? null,
     };
     const key = JSON.stringify(reading);
     if (key === last) return;

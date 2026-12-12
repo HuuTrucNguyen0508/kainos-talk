@@ -69,3 +69,13 @@ test("an old notification's late close event does not forget a newer one", () =>
   book.close(1, 5);
   assert.equal(d.closed, 1);
 });
+
+test('catch-up skips notifications withdrawn during the ringtone grace period', () => {
+  const book = new NotificationBook<Fake>();
+  book.begin(1, 1);
+  book.begin(1, 2);
+  book.close(1, 1);
+  assert.equal(book.abandon(1, 1), false);
+  assert.equal(book.abandon(1, 2), true);
+  assert.equal(book.abandon(1, 2), false);
+});

@@ -405,7 +405,7 @@ function renderPhone(snapshot: Snapshot): void {
   const status = link.connected ? 'connected' : 'not connected';
   const battery = link.connected ? link.battery : null;
   const spoken = battery ? `${status}, battery ${battery.level}%${battery.charging ? ', charging' : battery.level <= LOW_BATTERY ? ', low' : ''}` : status;
-  phone.setAttribute('aria-haspopup', 'menu');
+  phone.setAttribute('aria-haspopup', 'dialog');
   phone.title = `${link.name}, ${spoken}. Phone options`;
   phone.setAttribute('aria-label', `${link.name}, ${spoken}. Phone options`);
   // Once the phone tells its battery, the reading takes the place of "connected": the dot says that.
@@ -669,7 +669,7 @@ dock.addEventListener('contextmenu', (event) => {
   event.preventDefault();
   window.kainos.openBarMenu();
 });
-phone.addEventListener('click', (event) => window.kainos.openPhoneMenu(event.detail === 0 ? anchor(phone) : undefined));
+phone.addEventListener('click', () => window.kainos.openPhone());
 onMenu(phone, (at) => window.kainos.openPhoneMenu(at));
 
 // Keep keyboard navigation visible when the compact tab list needs to scroll.

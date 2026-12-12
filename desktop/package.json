@@ -13,6 +13,7 @@
     "start": "pnpm build && electron .",
     "typecheck": "tsc --noEmit",
     "test": "node --test \"src/**/*.test.ts\"",
+    "test:browser": "pnpm build && node --test \"test/*.test.ts\"",
     "smoke": "pnpm build && node test/smoke.ts",
     "install-launcher": "node scripts/install-launcher.ts",
     "package": "pnpm build && node scripts/package-icon.ts && electron-builder --linux AppImage --publish never",

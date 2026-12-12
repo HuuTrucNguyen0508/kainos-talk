@@ -8,7 +8,12 @@ export type Unread =
 export const NO_UNREAD: Unread = { kind: 'none' };
 
 /** "1234", or digits grouped in threes by a comma, dot, space or narrow space ("1,234", "1 234"). */
-const COUNT = /^\s*\((\d{1,3}(?:[,. \u00a0\u202f]\d{3})+|\d{1,7})(\+)?\)/;
+function unreadCount(text: string): Unread {
+  const counted = /^(\d{1,3}(?:[,. \u00a0\u202f]\d{3})+|\d{1,7})(\+)?$/.exec(text);
+  if (!counted) return NO_UNREAD;
+  const count = Number(counted[1]!.replace(/\D/g, '')) + (counted[2] ? 1 : 0);
+  return Number.isSafeInteger(count) && count > 0 ? { kind: 'count', count } : NO_UNREAD;
+}
 
 /**
  * Reads the "(3) Title" or "• Title" prefix most web apps put in front of their title.
@@ -16,13 +21,9 @@ const COUNT = /^\s*\((\d{1,3}(?:[,. \u00a0\u202f]\d{3})+|\d{1,7})(\+)?\)/;
  * Anything else, including "(0)", means nothing is unread.
  */
 export function unreadFromTitlePrefix(title: string): Unread {
-  const counted = COUNT.exec(title);
-  if (counted) {
-    const count = Number(counted[1]!.replace(/\D/g, '')) + (counted[2] ? 1 : 0);
-    return count > 0 ? { kind: 'count', count } : NO_UNREAD;
-  }
   if (/^\s*\(?[•●]\)?/.test(title)) return { kind: 'marker' };
-  return NO_UNREAD;
+  const prefix = /^\s*\(([^)]*)\)/.exec(title);
+  return prefix ? unreadCount(prefix[1]!) : NO_UNREAD;
 }
 
 /**
@@ -58,7 +59,7 @@ export function parseCounterReading(raw: unknown): CounterReading | undefined {
  */
 export function unreadFromPage(fromTitle: Unread, counter: CounterReading | undefined): Unread {
   if (!counter?.scope) return fromTitle;
-  return counter.text === null ? NO_UNREAD : unreadFromTitlePrefix(`(${counter.text.trim()})`);
+  return counter.text === null ? NO_UNREAD : unreadCount(counter.text.trim());
 }
 
 /** Adds up every service: numbers win, a marker only shows when no service has a number. */

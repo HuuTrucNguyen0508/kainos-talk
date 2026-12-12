@@ -6,6 +6,14 @@ One app for Proton Mail, Discord, WhatsApp, Messenger and Streamroom, with your 
 - `android/`: the phone app (Kotlin, Gradle). It is an SMS bridge: it sends the phone's texts (SMS and RCS from the messages app) to the PC's Texts page over the local network, and sends the replies you write there. It also shows the phone's calls on the PC, where you can answer, end and place them; the sound goes over Bluetooth. See [docs/sms-sync-plan.md](docs/sms-sync-plan.md) and [docs/calls-plan.md](docs/calls-plan.md).
 - `protocol/`: test vectors for the phone-to-PC SMS sync, checked by both apps' tests.
 
+## Everyday controls
+
+- **Ctrl+Shift+P** opens Commands. Type an app name, a recent conversation or an action such as “send files”. Use the arrow keys and Enter to open it.
+- **Catch up** in the dock menu or tray lists notifications held during Quiet. Opening a group takes you to the app, text thread or call history. Dismiss all clears the list without marking messages read.
+- **Phone** on the dock opens the paired phone’s controls. Send files, browse shared folders, ring the phone or switch on automatic clipboard sharing. Each new pairing starts with sharing off.
+
+See [desktop shortcuts](desktop/README.md#outside-the-window) to bind these actions in your desktop environment.
+
 ## Install
 
 Download both apps from the [latest release](https://github.com/HuuTrucNguyen0508/kainos-talk/releases/latest):
@@ -17,8 +25,10 @@ Download both apps from the [latest release](https://github.com/HuuTrucNguyen050
   SmartScreen says "Windows protected your PC", choose **More info**, then **Run anyway**. Allow
   Kainos Talk on private networks when Windows Firewall asks, so the phone can connect.
 - **Phone (Android 13 or newer):** `Kainos-Talk-<version>.apk`. Open it on the phone and allow
-  installing from that source. Then pair it with the PC from the Texts page.
-- **Calls on the PC:** in the phone app, allow calls in Connect to PC, and pair the phone with the
+  installing from that source. Open **Texts** on the PC. On the same Wi-Fi, open Kainos Talk on
+  the phone and select this computer. Compare the codes before confirming on both devices.
+  Under **Phone access**, allow **Texts** for SMS history and sending, and **Contacts** for names.
+- **Calls on the PC:** in the phone app, allow **Calls** under **Phone access**, and pair the phone with the
   PC over Bluetooth so call audio plays through the PC.
 
 On first launch the PC app asks which apps you want; change them any time with **Choose apps…**

@@ -23,6 +23,7 @@ export const Channel = {
   /** Dock to main: open the dock options menu. */
   openBarMenu: 'kainos:open-bar-menu',
   /** Dock to main: open the phone island's menu (Open Texts, Ring phone, Forget this phone). */
+  openPhone: 'kainos:open-phone',
   openPhoneMenu: 'kainos:open-phone-menu',
   /** Main to the dock: how the dock page is placed (DockFrame). */
   dockFrame: 'kainos:dock-frame',
@@ -211,7 +212,8 @@ export interface KainosApi {
   onFocusDock(listener: () => void): void;
   /** Dock options (Always show the dock). `at` as for openServiceMenu. */
   openBarMenu(at?: MenuPoint): void;
-  /** The phone island: its menu once a phone is paired, else the Texts page. `at` as above. */
+  /** Left click opens phone controls or setup. Right click opens the native menu. */
+  openPhone(): void;
   openPhoneMenu(at?: MenuPoint): void;
   onFrame(listener: (frame: DockFrame) => void): void;
   reportSize(size: DockSize): void;

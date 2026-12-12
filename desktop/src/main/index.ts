@@ -1,4 +1,4 @@
-import { BaseWindow, Menu, net, powerMonitor, clipboard, type MenuItemConstructorOptions, Notification, Tray, WebContentsView, app, dialog, ipcMain, nativeImage, nativeTheme, protocol, screen, session, shell, type IpcMainEvent, type WebContents } from 'electron';
+import { globalShortcut, BaseWindow, Menu, net, powerMonitor, clipboard, type MenuItemConstructorOptions, Notification, Tray, WebContentsView, app, dialog, ipcMain, nativeImage, nativeTheme, protocol, screen, session, shell, type IpcMainEvent, type WebContents } from 'electron';
 import { realpathSync, statSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { basename, dirname, join, parse, relative, sep } from 'node:path';
@@ -38,7 +38,10 @@ import { openExternal } from './open-external.ts';
 import { createServiceRuntime, type ServiceRuntime } from './service-runtime.ts';
 import { parseOnlinePollInterval, parseRetryDelays, watchOnline } from './service-recovery.ts';
 import { NO_QUIET, quietAt, quietFor, quietLabel, silenced, turnedOff, untilQuietEnds, userQuietAt, withSharing, type QuietState, type UserQuiet } from './quiet.ts';
-import { shortcutFor } from './shortcuts.ts';
+import { CatchUp, type Destination } from './catch-up.ts';
+import { createPanel } from './panel.ts';
+import { panelContent } from './panel-content.ts';
+import { GLOBAL_KEYS, registerKeys, launchAction, shortcutFor } from './shortcuts.ts';
 import { flipTarget, nextUnread, previousAfterSwitch } from './tab-keys.ts';
 import { trayHostPresent } from './tray-host.ts';
 import { loginItem } from './login-item.ts';
@@ -80,6 +83,9 @@ app.on('select-client-certificate', (event, _contents, _url, _list, callback) =>
   callback();
 });
 
+let queuedLaunch = process.argv;
+let dispatchLaunch = (argv: string[]) => { queuedLaunch = argv; };
+
 // The inbox page's pictures; only the inbox's session gets a handler for it.
 protocol.registerSchemesAsPrivileged([{ scheme: IMAGE_SCHEME, privileges: { standard: true, secure: true } }]);
 
@@ -88,7 +94,12 @@ if (needsWaylandRelaunch(process.platform, process.env, process.argv)) {
   process.env.XDG_SESSION_TYPE = 'wayland';
   app.relaunch(relaunchTarget(process.env, process.execPath, process.argv));
   app.exit(0);
-} else if (app.requestSingleInstanceLock()) {
+} else if (app.requestSingleInstanceLock({ argv: process.argv })) {
+  // Chromium can reorder the second instance's switches, separating --open from its value.
+  app.on('second-instance', (_event, _argv, _cwd, data) => {
+    const args = data && typeof data === 'object' && 'argv' in data ? data.argv : undefined;
+    dispatchLaunch(Array.isArray(args) && args.every((value) => typeof value === 'string') ? args : []);
+  });
   app.whenReady().then(start, (error: unknown) => {
     console.error(error);
     app.exit(1);
@@ -114,6 +125,14 @@ async function start(): Promise<void> {
    * share in any tab adds one of its own until it ends.
    */
   let quietState: QuietState = { ...NO_QUIET, user: state.quiet };
+  const catchUp = new CatchUp();
+  let heldSinceSummary = false;
+  function hold(to: Destination): void {
+    if (!isOn(to.service) || state.mutedServiceIds.includes(to.service)) return;
+    catchUp.hold(to);
+    heldSinceSummary = true;
+    if (runtimesReady) render();
+  }
   const quietNow = () => quietAt(quietState, Date.now());
   const clockTime = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   /** The tab shown before the one on screen, for Ctrl+Tab. */
@@ -206,6 +225,7 @@ async function start(): Promise<void> {
   function notifyFromInbox(key: string, title: string, text: string): void {
     const muted = state.mutedServiceIds.includes('inbox');
     const quiet = !muted && silenced('text', quietNow());
+    if (quiet) hold({ kind: 'text', service: 'inbox', key });
     if (muted || quiet || !Notification.isSupported()) {
       app.emit('kainos-notification', { serviceId: 'inbox', kind: 'text', muted, quiet, notification: undefined });
       return;
@@ -234,6 +254,7 @@ async function start(): Promise<void> {
   function notifyMissedCall(entry: CallEntry): void {
     const muted = state.mutedServiceIds.includes('inbox');
     const quiet = !muted && silenced('missed-call', quietNow());
+    if (quiet) hold({ kind: 'calls', service: 'inbox' });
     if (muted || quiet || !Notification.isSupported()) {
       app.emit('kainos-notification', { serviceId: 'inbox', kind: 'missed-call', callId: entry.id, muted, quiet, notification: undefined });
       return;
@@ -370,12 +391,47 @@ async function start(): Promise<void> {
   }
   /** The phone sync, running only while Texts is on: off, nothing listens on the network. */
   let sms: SmsSync | undefined;
+  const ozone = app.commandLine.getSwitchValue('ozone-platform');
+  const wayland = process.platform === 'linux' && (ozone === 'wayland' || ((!ozone || ozone === 'auto') && !!process.env.WAYLAND_DISPLAY));
+  const panel = createPanel({
+    parent: win,
+    icon: icons.plain,
+    background: themeBackground,
+    content: (tab) => panelContent(tab, {
+      apps: state.serviceOrder.filter(isOn).map((id) => {
+        const runtime = runtimeById(id)!;
+        return { id, name: runtime.service.name, unread: unreadLabel(runtime.unread()) };
+      }),
+      inbox: sms?.state(),
+      clipboard: state.sendClipboard,
+      keys: wayland ? undefined : !!state.globalKeys,
+      quiet: quietLabel(quietNow(), clockTime),
+      catchUp,
+      hasUnread: nextUnreadTab() !== undefined,
+      open: openDestination,
+      next: openNext,
+      choose: () => { showWindow(); showApps(); },
+      show: panel.show,
+      send: () => void sendFilesToPhone(),
+      browse: () => phoneFiles.show(),
+      ring: ringPhone,
+      changePhone: () => { showWindow(); void confirmConnectAnother(phoneName()); },
+      forgetPhone: () => { showWindow(); void confirmForgetPhone(phoneName()); },
+      toggleClipboard,
+      toggleKeys: () => setGlobalKeys(!state.globalKeys),
+      toggleQuiet: () => setUserQuiet(quietNow() ? undefined : quietFor(30, Date.now())),
+      refresh: render,
+    }),
+  });
   const sendSmsState = () => {
     if (sms) smsView()?.send(SmsChannel.state, sms.state());
   };
   // Call sound comes over Bluetooth, which the phone forgets to connect: the PC connects it
   // whenever the phone joins over the LAN, a call rings or starts, or the PC wakes up.
-  const callAudio = await startCallAudio(sendSmsState);
+  const callAudio = await startCallAudio(() => {
+    sendSmsState();
+    panel.update();
+  });
   const connectCallAudio = () => callAudio.ensure(sms?.state().phone?.name);
   /** What the last change showed: to connect only on a new phone link or a new call, and to tell a Ring phone that ended. */
   let seen: { linked: boolean; call: string | null; ringing: boolean } = { linked: false, call: null, ringing: false };
@@ -389,11 +445,8 @@ async function start(): Promise<void> {
   /** The PC's clipboard and the phone's, while the phone sync runs. */
   let clipboardSync: ClipboardSync | undefined;
   const phoneName = () => sms?.state().phone?.name.slice(0, PHONE_NAME_MAX) ?? 'your phone';
-  /**
-   * What the phone sent or a file sent to it came to. Shown even while Texts is muted: the user
-   * asked for each of these on the phone or the PC.
-   */
-  function notifyPhone(title: string, body: string, onClick?: () => void): void {
+  // User-requested phone actions and the Quiet summary are independent of tab mutes.
+  function notifyDesktop(title: string, body: string, onClick?: () => void): void {
     if (!Notification.isSupported()) return;
     const notification = new Notification({ title, body, icon: icons.plain });
     if (onClick) notification.on('click', onClick);
@@ -413,29 +466,32 @@ async function start(): Promise<void> {
       notifiedMissed,
       onClip: (text) => {
         toClipboard(text);
-        notifyPhone(`Copied from ${phoneName()}`, 'Paste it anywhere on this PC.');
+        notifyDesktop(`Copied from ${phoneName()}`, 'Paste it anywhere on this PC.');
       },
       onShareText: (text) => {
         const link = sharedLink(text);
         if (link) return openLink(link);
         toClipboard(text);
-        notifyPhone(`Text from ${phoneName()} copied`, text.length > 120 ? `${text.slice(0, 120)}…` : text);
+        notifyDesktop(`Text from ${phoneName()} copied`, text.length > 120 ? `${text.slice(0, 120)}…` : text);
       },
       onFileReceived: (outcome, fetch) => {
         phoneFiles.received(outcome, fetch);
-        if (outcome.ok) notifyPhone(`Received ${outcome.name}`, `From ${phoneName()}, in ${basename(dirname(outcome.path))}. Click to open it.`, () => void shell.openPath(outcome.path));
-        else notifyPhone(`Could not receive ${outcome.name}`, outcome.error);
+        if (outcome.ok) notifyDesktop(`Received ${outcome.name}`, `From ${phoneName()}, in ${basename(dirname(outcome.path))}. Click to open it.`, () => void shell.openPath(outcome.path));
+        else notifyDesktop(`Could not receive ${outcome.name}`, outcome.error);
       },
       onFetchFailed: phoneFiles.fetchFailed,
       onLinkLost: phoneFiles.linkLost,
       onPhoneChanged: () => {
         textAfterDecline = undefined;
         phoneFiles.phoneChanged();
+        catchUp.clear('inbox');
+        panel.close();
+        if (state.sendClipboard) updateState({ sendClipboard: false }, 0);
       },
       // A new page drops the drafts and pictures it held of the phone before.
       onPaired: () => smsView()?.reloadIgnoringCache(),
       onFileSent: (outcome) =>
-        outcome.ok ? notifyPhone(`Sent ${outcome.name}`, `It is on ${phoneName()}.`) : notifyPhone(`Could not send ${outcome.name}`, outcome.error),
+        outcome.ok ? notifyDesktop(`Sent ${outcome.name}`, `It is on ${phoneName()}.`) : notifyDesktop(`Could not send ${outcome.name}`, outcome.error),
       ...(process.env.KAINOS_SYNC_PORT && { port: Number(process.env.KAINOS_SYNC_PORT) }),
       advertise: process.env.KAINOS_SYNC_MDNS !== '0',
       callAudio: () => callAudio.state(),
@@ -447,7 +503,7 @@ async function start(): Promise<void> {
         if (linked && (!seen.linked || (callId !== null && callId !== seen.call))) connectCallAudio();
         const relink = linked !== seen.linked;
         const ring = now?.ringAction;
-        if (seen.ringing && ring && !ring.pending && ring.failure) notifyPhone(`${phoneName()} did not ring`, `${ring.failure[0]!.toUpperCase()}${ring.failure.slice(1)}.`);
+        if (seen.ringing && ring && !ring.pending && ring.failure) notifyDesktop(`${phoneName()} did not ring`, `${ring.failure[0]!.toUpperCase()}${ring.failure.slice(1)}.`);
         seen = { linked, call: callId, ringing: ring?.pending === true };
         mediaPause.update(callId !== null);
         sendSmsState();
@@ -537,6 +593,7 @@ async function start(): Promise<void> {
   powerMonitor.on('resume', () => driveBackup.woke());
   function notifyBackup(outcome: BackupOutcome, was: OutcomeKind): void {
     const quiet = silenced('backup', quietNow());
+    if (quiet) hold({ kind: 'service', service: DRIVE_ID });
     if (quiet || !Notification.isSupported()) {
       app.emit('kainos-notification', { serviceId: DRIVE_ID, kind: 'backup', muted: false, quiet, notification: undefined });
       return;
@@ -669,18 +726,22 @@ async function start(): Promise<void> {
 
   let tray: Tray | undefined;
   let quitting = false;
+  function panelItems(): MenuItemConstructorOptions[] {
+    return [
+      { label: 'Commands…', accelerator: 'CmdOrCtrl+Shift+P', registerAccelerator: false, click: () => panel.show('commands') },
+      { label: catchUp.total ? `Catch up (${catchUp.total})` : 'Catch up', click: () => panel.show('catch-up') },
+    ];
+  }
   function trayMenu(): Menu {
     return Menu.buildFromTemplate([
       { label: `Show ${APP_NAME}`, click: showWindow },
+      ...panelItems(),
       {
         label: 'Open next unread',
         accelerator: 'CmdOrCtrl+J',
         registerAccelerator: false,
         enabled: nextUnreadTab() !== undefined,
-        click: () => {
-          const id = nextUnreadTab();
-          if (id) showOnTab(id);
-        },
+        click: openNext,
       },
       sendFilesItem(),
       { type: 'separator' },
@@ -931,7 +992,12 @@ async function start(): Promise<void> {
     tray?.setImage(label ? icons.lamp : icons.plain);
     tray?.setToolTip([label ? `${APP_NAME}: ${label === '•' ? 'new' : label} unread` : APP_NAME, quiet].filter(Boolean).join('. '));
     // The tray menu follows what is unread, quiet and the phone's link.
-    const menuKey = JSON.stringify([nextUnreadTab() !== undefined, quiet, sms?.state().phone?.connected === true]);
+    panel.update();
+    if (!quiet && !sharing && heldSinceSummary) {
+      heldSinceSummary = false;
+      if (catchUp.total) notifyDesktop('Notifications resumed', 'Open Catch up to see what you missed.', () => panel.show('catch-up'));
+    }
+    const menuKey = JSON.stringify([catchUp.total, nextUnreadTab() !== undefined, quiet, sms?.state().phone?.connected === true]);
     if (tray && menuKey !== trayKey) {
       trayKey = menuKey;
       tray.setContextMenu(trayMenu());
@@ -1016,6 +1082,39 @@ async function start(): Promise<void> {
     win.focus();
   }
 
+  function openDestination(to: Destination): void {
+    if (!isOn(to.service)) return;
+    showOnTab(to.service);
+    if (to.kind === 'calls') smsView()?.send(SmsChannel.openCalls);
+    if (to.kind === 'text') smsView()?.send(SmsChannel.openKey, to.key);
+  }
+
+  function openNext(): void {
+    const id = nextUnreadTab();
+    if (id) showOnTab(id);
+    else showWindow();
+  }
+
+  function setGlobalKeys(enable: boolean): void {
+    if (wayland) return;
+    if (!enable) {
+      for (const key of Object.values(GLOBAL_KEYS)) globalShortcut.unregister(key);
+    } else if (!registerKeys(globalShortcut, () => panel.show('commands'), openNext)) {
+      enable = false;
+      void dialog.showMessageBox({
+        type: 'info', message: 'Global shortcuts unavailable',
+        detail: 'Your desktop may reserve these keys. Bind kainos-talk --commands and kainos-talk --next-unread in your desktop settings instead.',
+      });
+    }
+    updateState({ globalKeys: enable }, 0);
+    panel.update();
+  }
+
+  function toggleClipboard(): void {
+    updateState({ sendClipboard: !state.sendClipboard }, 0);
+    panel.update();
+  }
+
   let pickedAt = 0;
   /** Brings the window up on a tab the user picked; a call does not take its place. */
   function showOnTab(serviceId: string): void {
@@ -1064,6 +1163,7 @@ async function start(): Promise<void> {
   }
 
   function setMuted(serviceId: string, muted: boolean): void {
+    if (muted) catchUp.clear(serviceId);
     const others = state.mutedServiceIds.filter((id) => id !== serviceId);
     updateState({ mutedServiceIds: muted ? [...others, serviceId] : others }, 0);
     render();
@@ -1082,6 +1182,8 @@ async function start(): Promise<void> {
     if (response !== 0) return;
     try {
       await runtime.signOut();
+      catchUp.clear(runtime.service.id);
+      render();
     } catch (error) {
       await dialog.showMessageBox(win, {
         type: 'error',
@@ -1231,7 +1333,10 @@ async function start(): Promise<void> {
     const turnedOn = ids.filter((id) => !isOn(id));
     const turnedOff = state.enabledServiceIds.filter((id) => !ids.includes(id));
     updateState({ enabledServiceIds: [...ids], welcomed: true, hiddenServiceIds: state.hiddenServiceIds.filter((id) => !turnedOn.includes(id)) }, 0);
-    for (const id of turnedOff) runtimeById(id)?.hibernate();
+    for (const id of turnedOff) {
+      catchUp.clear(id);
+      runtimeById(id)?.hibernate();
+    }
     if (turnedOff.includes('inbox')) void stopSms();
     void (async () => {
       if (turnedOn.includes('inbox')) await startSms().catch((error: unknown) => console.warn('Could not start the phone sync:', error));
@@ -1303,7 +1408,7 @@ async function start(): Promise<void> {
   }
 
   /** Kainos' own pages: the dock, the Texts page and the call strip. Service pages keep their own colours. */
-  const themedPages = () => [dockContents, smsView(), ...[...natives.keys()].map(nativePage), serverDialog, phoneFiles.contents(), apps?.view.webContents, callStrip.webContents, callPopupContents].filter((contents): contents is WebContents => contents !== undefined && !contents.isDestroyed());
+  const themedPages = () => [dockContents, smsView(), ...[...natives.keys()].map(nativePage), serverDialog, panel.contents(), phoneFiles.contents(), apps?.view.webContents, callStrip.webContents, callPopupContents].filter((contents): contents is WebContents => contents !== undefined && !contents.isDestroyed());
   function chooseTheme(theme: ThemeChoice): void {
     updateState({ theme }, 0);
     paintThemeBackground();
@@ -1329,6 +1434,7 @@ async function start(): Promise<void> {
         submenu: hidden.map(({ service }) => ({ label: `Show ${service.name}`, click: () => showInDock(service.id) })),
       },
       { label: 'Choose apps…', click: () => showApps() },
+      ...panelItems(),
       {
         label: 'Theme',
         submenu: choices.map(({ id, name }) => ({ label: name, type: 'radio', checked: state.theme === id, click: () => chooseTheme(id) })),
@@ -1341,7 +1447,7 @@ async function start(): Promise<void> {
         label: 'Send copied text to the phone',
         type: 'checkbox',
         checked: state.sendClipboard,
-        click: () => updateState({ sendClipboard: !state.sendClipboard }, 0),
+        click: toggleClipboard,
       },
       { label: `Folder for phone files (${basename(receiveFolder())})…`, click: () => void chooseReceiveFolder() },
     ]).popup(menuOptions(at));
@@ -1548,7 +1654,7 @@ async function start(): Promise<void> {
     const options: Electron.OpenDialogOptions = { title: 'Send files to phone', buttonLabel: 'Send', properties: ['openFile', 'multiSelections'] };
     const { canceled, filePaths } = win.isVisible() ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
     if (canceled || filePaths.length === 0) return;
-    if (!sms?.sendFiles(filePaths)) notifyPhone('Files not sent', 'The phone is not connected.');
+    if (!sms?.sendFiles(filePaths)) notifyDesktop('Files not sent', 'The phone is not connected.');
   }
   /** Only while the phone is connected. */
   function sendFilesItem(): MenuItemConstructorOptions {
@@ -1575,7 +1681,7 @@ async function start(): Promise<void> {
       defaultId: 0,
       cancelId: 1,
       message: 'Connect another phone?',
-      detail: `For the next two minutes, another phone can ask to connect: in Kainos Talk on that phone, choose Connect to PC. If you connect it, it takes the place of ${name}, and ${name}'s texts leave this computer.`,
+      detail: `For the next two minutes, another phone can ask to connect: open Kainos Talk on that phone and pick this computer. If you connect it, it takes the place of ${name}, and ${name}'s texts leave this computer.`,
     });
     if (response !== 0) return;
     sms?.allowPairing();
@@ -1588,10 +1694,10 @@ async function start(): Promise<void> {
     // ring counts as on its way from here, not from that change.
     if (sms?.ring()) seen = { ...seen, ringing: true };
     // The link can drop while the menu is open.
-    else if (!sms?.state().ringAction.pending) notifyPhone(`${phoneName()} did not ring`, 'The phone is not connected.');
+    else if (!sms?.state().ringAction.pending) notifyDesktop(`${phoneName()} did not ring`, 'The phone is not connected.');
   }
 
-  /** The phone island: a menu once a phone is paired; before that it leads to the Texts page's setup. */
+  /** Right-click keeps the phone's quick actions available beside the dock. */
   function openPhoneMenu(at: MenuPoint | undefined): void {
     const inbox = runtimes.find((runtime) => runtime.service.localPage === 'inbox')!;
     const phone = sms?.state().phone;
@@ -1641,6 +1747,7 @@ async function start(): Promise<void> {
       event.preventDefault();
       if (input.isAutoRepeat) return;
       if (shortcut.kind === 'quit') app.quit();
+      else if (shortcut.kind === 'commands') panel.show('commands');
       else if (shortcut.kind === 'switch-pane') switchPane(contents);
       else if (shortcut.kind === 'reload') runtimeById(state.activeServiceId)?.reload(shortcut.ignoreCache);
       else if (shortcut.kind === 'next-unread') {
@@ -1694,6 +1801,11 @@ async function start(): Promise<void> {
   });
   ipcMain.on(Channel.openBarMenu, (event, at: unknown) => {
     if (fromDock(event)) openBarMenu(parseMenuPoint(at));
+  });
+  ipcMain.on(Channel.openPhone, (event) => {
+    if (!fromDock(event) || !isOn('inbox')) return;
+    if (sms?.state().phone) panel.show('phone');
+    else activate('inbox');
   });
   ipcMain.on(Channel.openPhoneMenu, (event, at: unknown) => {
     if (fromDock(event)) openPhoneMenu(parseMenuPoint(at));
@@ -1803,6 +1915,7 @@ async function start(): Promise<void> {
     runtimeFor: runtimeOf,
     isMuted: (id) => state.mutedServiceIds.includes(id),
     quiet: quietNow,
+    held: (service) => hold({ kind: 'service', service }),
     ringing: (id) => {
       const runtime = runtimeById(id);
       return runtime?.service.calls === true && runtime.callPhase() === 'ringing';
@@ -1824,6 +1937,7 @@ async function start(): Promise<void> {
   }
 
   win.on('closed', () => {
+    panel.close();
     clearTimeout(revealTimer);
     clearTimeout(quietTimer);
     onlineWatch.stop();
@@ -1855,6 +1969,15 @@ async function start(): Promise<void> {
   dockContents.once('did-finish-load', () => {
     if (state.maximized) win.maximize();
     win.show();
+    dispatchLaunch = (argv) => {
+      const action = launchAction(argv, state.enabledServiceIds);
+      if (apps || !action) showWindow();
+      else if (action.kind === 'commands') panel.show('commands');
+      else if (action.kind === 'open') showOnTab(action.id);
+      else openNext();
+    };
+    if (state.globalKeys) setGlobalKeys(true);
+    if (launchAction(queuedLaunch, state.enabledServiceIds)) dispatchLaunch(queuedLaunch);
   });
   function resetDockPage(clearLamps: boolean): void {
     lampPointer = false;
@@ -1873,7 +1996,7 @@ async function start(): Promise<void> {
   // The new page may already have reported its own lamps before the load finishes.
   dockContents.on('did-finish-load', () => resetDockPage(false));
 
-  app.on('second-instance', showWindow);
+  app.on('will-quit', () => globalShortcut.unregisterAll());
   app.on('activate', showWindow);
   /** Desktop apps on a tab go back to ordinary windows before Kainos goes. */
   let released = false;

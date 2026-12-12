@@ -18,6 +18,7 @@ export interface NotificationHost {
   isMuted(serviceId: string): boolean;
   /** Why quiet is on now, if it is. */
   quiet(): QuietNow | undefined;
+  held(serviceId: string): void;
   /** Whether the service's page rings for a call. */
   ringing(serviceId: string): boolean;
   /** Brings the window forward on the service. */
@@ -116,8 +117,9 @@ export function forwardNotifications(host: NotificationHost): void {
       if (!contents.isDestroyed()) contents.send(Channel.notificationClose, request.id);
     };
     if (muted || quiet || !Notification.isSupported()) {
-      book.abandon(sender, request.id);
+      const pending = book.abandon(sender, request.id);
       closePage();
+      if (quiet && pending) host.held(serviceId);
       app.emit('kainos-notification', { serviceId, muted, quiet, notification: undefined });
       return;
     }
