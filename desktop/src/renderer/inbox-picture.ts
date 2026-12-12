@@ -49,6 +49,7 @@ function notice(message: string): void {
 export function pictureComposer(api: SmsApi) {
   let state: SmsState | undefined;
   let sending = false;
+  let pairing = 0;
   let refresh: (() => void) | undefined;
 
   function available(target: Destination): boolean {
@@ -137,6 +138,7 @@ export function pictureComposer(api: SmsApi) {
     send.onclick = async () => {
       const to = pictureNumber(number.value);
       if (sending || !to || !jpeg || !available(target)) return;
+      const originalPairing = pairing;
       sending = true;
       send.disabled = number.disabled = caption.disabled = true;
       note.className = '';
@@ -145,7 +147,7 @@ export function pictureComposer(api: SmsApi) {
       const result: PictureResult = await api.sendPicture({ key: target.key, to, jpeg, caption: caption.value })
         .catch(() => ({ status: 'unknown', error: 'The phone did not answer.' }));
       sending = false;
-      if (!state?.phone) {
+      if (!state?.phone || pairing !== originalPairing) {
         return notice(result.status === 'sent' ? 'The previous phone sent the MMS.'
           : result.status === 'failed' ? 'The previous phone could not send the MMS.'
           : 'MMS unconfirmed. Check the previous phone before sending again.');
@@ -177,6 +179,7 @@ export function pictureComposer(api: SmsApi) {
       state = s;
       refresh?.();
       if (lostPhone) {
+        pairing++;
         document.querySelector<HTMLDialogElement>('.mms')?.close();
         document.querySelector('.mms-notice')?.remove();
       }

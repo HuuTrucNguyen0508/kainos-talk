@@ -745,6 +745,15 @@ async function withAccountsProfile(): Promise<void> {
     await action(mail).click();
     await sendKey(app, 'dock', 'F', ['control', 'shift']);
     const lookup = await page('search');
+    await run(mail, `new Promise(resolve => {
+      const preview = document.createElement('iframe');
+      preview.onload = () => resolve(true);
+      preview.srcdoc = '<p>Seashell postcard</p>';
+      document.body.append(preview);
+    })`);
+    await lookup.locator('input').fill('Seashell postcard');
+    await lookup.getByText('No matches', { exact: true }).waitFor({ timeout: 5000 });
+    check(await lookup.locator('main button').count() === 0, 'words only inside an embedded email preview have no openable search result');
     await lookup.locator('input').fill('Shared agenda');
     await lookup.getByText('2 results').waitFor({ timeout: 6000 });
     const results = await lookup.locator('main button').allInnerTexts();
@@ -758,8 +767,11 @@ async function withAccountsProfile(): Promise<void> {
     await run(mail, 'location.reload(); true');
     await lookup.getByText('1 result', { exact: true }).waitFor({ timeout: 6000 });
     check(!lookup.isClosed() && await lookup.locator('input').inputValue() === 'Shared agenda', 'another account can reload while Search stays open');
-    await lookup.locator('main button').filter({ hasText: 'Proton Mail 2' }).click();
-    check(await poll(() => activeTab(dock), (id) => id === other, 5000) === other, 'opening a search result selects its own account');
+    const currentRow = lookup.locator('main button').filter({ hasText: 'Proton Mail 2' });
+    await currentRow.waitFor({ timeout: 5000 });
+    await run(other, 'history.pushState(null, "", "#fourth"); document.body.prepend("Shared agenda "); true');
+    await currentRow.evaluate((button) => (button as HTMLButtonElement).click());
+    check(await poll(() => activeTab(dock), (id) => id === other, 5000) === other, 'a visible result opens its original account during a background refresh');
     await run(other, 'new Notification("Fixture extra") && true');
     check(await poll(async () => bus!.notifications.some((item) => item.summary === 'Proton Mail 2 · Fixture extra'), Boolean, 5000), 'desktop notifications identify the numbered login');
     await clickMenu(dock, other, 'Mute notifications');

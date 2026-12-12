@@ -171,7 +171,20 @@ test('Texts previews one picture, keeps SMS separate and sends only on explicit 
   await page.evaluate(() => window.finishPicture({ status: 'unknown', error: 'Disconnected' }));
   const outcome = await page.getByText(/Check the previous phone/).innerText();
   assert.ok(!outcome.includes('+33612345670'));
-  assert.equal(await page.evaluate(() => window.receivedPictures.length), 5);
+  await page.evaluate(() => window.phoneState(true));
+  await file.setInputFiles(imageFile);
+  await dialog.getByText(/Carrier charges/).waitFor();
+  await number.fill('+33612345671');
+  await send.click();
+  await page.evaluate(() => {
+    window.forgetPhone();
+    window.phoneState(true);
+    window.finishPicture({ status: 'sent', error: null });
+  });
+  const result = await page.locator('.mms-notice').innerText();
+  assert.match(result, /previous phone sent the MMS/);
+  assert.ok(!result.includes('+33612345671'));
+  assert.equal(await page.evaluate(() => window.receivedPictures.length), 6);
   assert.equal(await page.evaluate(() => window.typedTexts), 0);
   assert.deepEqual(errors, []);
 });

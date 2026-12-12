@@ -1,6 +1,6 @@
 import { dialog, WebContentsView, type BaseWindow } from 'electron';
 import { join } from 'node:path';
-import { accountService, isAccountProvider, newAccount, type Account } from '../shared/accounts.ts';
+import { accountService, isAccountProvider, newAccount, selectedAccounts, type Account } from '../shared/accounts.ts';
 import { AppsChannel, type AppsChoices } from '../shared/apps.ts';
 
 export interface AppsPageOptions {
@@ -77,8 +77,7 @@ export function openAppsPage(options: AppsPageOptions): AppsPage {
   });
   contents.ipc.on(AppsChannel.save, async (_, raw: unknown) => {
     if (busy || !Array.isArray(raw)) return;
-    const added = drafts.filter(({ id }) => raw.includes(id));
-    const ids = [...options.choices().services, ...added].map(({ id }) => id).filter((id) => raw.includes(id));
+    const { ids, added } = selectedAccounts(options.choices().services, drafts, raw);
     if (ids.length === 0) return;
     busy = true;
     try {

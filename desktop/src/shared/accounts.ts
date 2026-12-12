@@ -54,3 +54,11 @@ export function addToOrder(order: readonly string[], accounts: readonly Account[
   const index = order.findLastIndex((id) => id === account.provider || siblings.has(id));
   return order.toSpliced(index + 1, 0, account.id);
 }
+
+export function selectedAccounts(services: readonly { id: string }[], drafts: readonly Account[], selected: readonly unknown[]) {
+  const chosen = new Set(selected);
+  const known = new Set(services.map(({ id }) => id));
+  const added = drafts.filter(({ id }) => chosen.has(id) && !known.has(id));
+  const ids = [...known].filter((id) => chosen.has(id)).concat(added.map(({ id }) => id));
+  return { ids, added };
+}

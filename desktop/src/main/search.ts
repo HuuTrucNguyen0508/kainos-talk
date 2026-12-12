@@ -37,15 +37,15 @@ export function createSearch(options: ToolOptions & {
     let query = '';
     let pending = new AbortController();
     let timer: NodeJS.Timeout | undefined;
-    let results: SearchState | undefined;
-    let texts: ReturnType<typeof searchTexts>['hits'] = [];
+    let shown: {
+      revision: number;
+      pages: (string | undefined)[];
+      texts: ReturnType<typeof searchTexts>['hits'];
+    } | undefined;
 
     function cancel(): void {
-      revision++;
       clearTimeout(timer);
       pending.abort();
-      results = undefined;
-      texts = [];
     }
 
     function update({ checkTexts = true } = {}): void {
@@ -71,13 +71,19 @@ export function createSearch(options: ToolOptions & {
       if (signal.aborted || dialog !== window || contents.isDestroyed()) return;
       const { conversations, phone } = snapshot;
       const { hits, more } = searchTexts(conversations, query);
-      texts = hits;
-      results = { revision, query, phone, conversations: conversations.length, pages, texts: hits.map((hit) => hit.row), more };
+      revision++;
+      shown = {
+        revision,
+        pages: pages.map(({ matches }, i) => typeof matches === 'number' && matches > 0 ? services[i]!.id : undefined),
+        texts: hits,
+      };
+      const results: SearchState = { revision, query, phone, conversations: conversations.length, pages, texts: hits.map((hit) => hit.row), more };
       contents.send(SearchChannel.state, results);
     }
 
     function start(text: string): void {
       cancel();
+      if (text !== query) shown = undefined;
       query = text;
       pending = new AbortController();
       const { signal } = pending;
@@ -107,19 +113,19 @@ export function createSearch(options: ToolOptions & {
     contents.ipc.on(SearchChannel.open, (event, version: unknown, kind: unknown, index: unknown) => {
       if (!trusted(event) || typeof index !== 'number' || !Number.isSafeInteger(index)) return;
       update();
-      if (!results || results.revision !== version || !query || dialog !== window) return;
+      if (!shown || shown.revision !== version || !query || dialog !== window) return;
       if (kind === 'text') {
-        const hit = texts[index];
-        if (!hit) return;
+        const hit = shown.texts[index];
+        if (!hit || !snapshot.conversations.some(({ key }) => key === hit.key)) return;
         close();
         options.openText(hit.key, hit.messageId);
       } else if (kind === 'page') {
-        const matches = results.pages[index]?.matches;
-        const service = snapshot.services[index];
-        if (typeof matches !== 'number' || !matches || !service?.webContents || pageStatus(service) !== 'ready') return;
+        const id = shown.pages[index];
+        const service = snapshot.services.find((item) => item.id === id);
+        if (!service || service.status === 'hibernated') return;
         close();
         options.openService(service.id);
-        highlighted = highlight(service.webContents, query);
+        if (service.webContents && pageStatus(service) === 'ready') highlighted = highlight(service.webContents, query);
       }
     });
     refresh = update;
