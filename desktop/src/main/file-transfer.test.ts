@@ -46,10 +46,29 @@ after(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+// Answers with the probe that ended the wait, not a second reading that a file appearing in
+// between could change.
 async function until(probe: () => boolean, ms = 5000): Promise<boolean> {
   const end = Date.now() + ms;
-  while (!probe() && Date.now() < end) await new Promise((r) => setTimeout(r, 10));
-  return probe();
+  for (;;) {
+    if (probe()) return true;
+    if (Date.now() >= end) return false;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+// The probe holds for `hold` ms in a row. A refused file's partial is created and then removed in
+// the background, so seeing none once can come before it was ever created.
+async function stays(probe: () => boolean, hold = 300, ms = 5000): Promise<boolean> {
+  const end = Date.now() + ms;
+  let since: number | undefined;
+  for (;;) {
+    const now = Date.now();
+    if (!probe()) since = undefined;
+    else if ((since ??= now) + hold <= now) return true;
+    if (now >= end) return false;
+    await new Promise((r) => setTimeout(r, 10));
+  }
 }
 
 async function connect(): Promise<FakePhoneLink> {
@@ -167,7 +186,7 @@ test('a file that arrives short or long is refused and not kept', async () => {
   phone.send({ t: 'fileOffer', id: 'l1', name: 'long.txt', size: 2, mime: null });
   phone.send({ t: 'fileChunk', id: 'l1', data: Buffer.from('12345').toString('base64') });
   assert.equal((await phone.next('fileCancel')).id, 'l1');
-  assert.ok(await until(() => partials().length === 0));
+  assert.ok(await stays(() => partials().length === 0), 'the refused files leave no partial behind');
   assert.deepEqual(readdirSync(downloads).filter((name) => name.startsWith('short') || name.startsWith('long')), []);
   await disconnect(phone);
 });
