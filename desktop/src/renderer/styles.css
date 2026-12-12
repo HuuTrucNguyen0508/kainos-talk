@@ -303,7 +303,6 @@ ul {
   white-space: nowrap;
 }
 
-/* The number stays with the logo when compact mode hides the name. */
 .dock[data-icons] .tile[data-account]::after,
 .dock[data-compact] .tab:not([aria-current='page']) .tile[data-account]::after {
   content: attr(data-account);
@@ -639,7 +638,6 @@ body[data-lamps] .dock {
   }
 }
 
-/* A tab change settles the icon without moving its hit area, text or unread lamp. */
 @media (prefers-reduced-motion: no-preference) {
   .tab[aria-current='page'] .tile { animation: select-tile 185ms cubic-bezier(.15,.8,.25,1); }
   @keyframes select-tile {

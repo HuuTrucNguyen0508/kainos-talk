@@ -1420,25 +1420,26 @@ async function start(): Promise<void> {
     layout();
   }
 
+  function registerChosenApps(ids: readonly string[], added: readonly Account[], turnedOn: readonly string[]): void {
+    runtimes.push(...added.map((account) => makeRuntime(accountService(account))));
+    const accounts = [...state.accounts, ...added];
+    let serviceOrder = state.serviceOrder;
+    for (const account of added) serviceOrder = addToOrder(serviceOrder, accounts, account);
+    const hidden = state.hiddenServiceIds.filter((id) => !turnedOn.includes(id));
+    const hiddenServiceIds = ids.every((id) => hidden.includes(id)) ? hidden.filter((id) => id !== ids[0]) : hidden;
+    updateState({ accounts, serviceOrder, enabledServiceIds: [...ids], welcomed: true, hiddenServiceIds }, 0);
+  }
+
   /**
    * Turns on the chosen services and off the rest. One turned off closes its page (and Texts
    * stops the phone sync); one turned on gets its tab back and wakes, unless it was hibernating.
    */
   async function chooseApps(ids: readonly string[], added: readonly Account[]): Promise<void> {
-    const additions = added.map(accountService);
-    if (additions.some((service) => service.clientMod)) await prepareClients(additions);
+    if (added.some(({ provider }) => findService(provider)?.clientMod)) await prepareClients(added.map(accountService));
     if (win.isDestroyed()) return;
-    // Create sleeping runtimes before publishing their ids. Wake only after the state is saved.
-    runtimes.push(...additions.map(makeRuntime));
-    const accounts = [...state.accounts, ...added];
-    let serviceOrder = state.serviceOrder;
-    for (const account of added) serviceOrder = addToOrder(serviceOrder, accounts, account);
     const turnedOn = ids.filter((id) => !isOn(id));
     const turnedOff = state.enabledServiceIds.filter((id) => !ids.includes(id));
-    const hidden = state.hiddenServiceIds.filter((id) => !turnedOn.includes(id));
-    // If only hidden tabs were left on, restore the first one.
-    const hiddenServiceIds = ids.every((id) => hidden.includes(id)) ? hidden.filter((id) => id !== ids[0]) : hidden;
-    updateState({ accounts, serviceOrder, enabledServiceIds: [...ids], welcomed: true, hiddenServiceIds }, 0);
+    registerChosenApps(ids, added, turnedOn);
     for (const id of turnedOff) {
       catchUp.clear(id);
       runtimeById(id)?.hibernate();

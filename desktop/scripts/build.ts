@@ -1,4 +1,3 @@
-// Bundles the main process, preloads and local pages into dist/.
 import { build, type BuildOptions } from 'esbuild';
 import { copyFile, mkdir, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';

@@ -48,7 +48,7 @@ export function createSearch(options: ToolOptions & {
       texts = [];
     }
 
-    function update(checkTexts = true): void {
+    function update({ checkTexts = true } = {}): void {
       const next = sources();
       const previous = snapshot;
       snapshot = next;
@@ -67,8 +67,7 @@ export function createSearch(options: ToolOptions & {
       const { services } = snapshot;
       const pages = await Promise.all(services.map((service) => searchPage(service, query, signal)));
       if (signal.aborted) return;
-      // Use the latest texts, but discard page counts if the account changed while Chromium searched.
-      update(false);
+      update({ checkTexts: false });
       if (signal.aborted || dialog !== window || contents.isDestroyed()) return;
       const { conversations, phone } = snapshot;
       const { hits, more } = searchTexts(conversations, query);

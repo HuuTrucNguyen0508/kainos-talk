@@ -1110,7 +1110,6 @@ mark.match {
   }
 }
 
-/* Picture messages keep the recipient and the carrier action beside the preview. */
 .composer:has(.attach:not([hidden])) {
   grid-template-columns: auto minmax(0, 1fr) auto;
 }

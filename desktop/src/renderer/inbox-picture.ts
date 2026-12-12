@@ -10,7 +10,6 @@ interface Destination {
 const ACCEPT = ['image/jpeg', 'image/png', 'image/webp'];
 const SOURCE_LIMIT = 20 * 1024 * 1024;
 
-/** Flatten transparency, strip metadata and fit the phone's MMS budget before crossing IPC. */
 async function prepare(file: File, preview: HTMLCanvasElement): Promise<string> {
   const image = await createImageBitmap(file);
   try {

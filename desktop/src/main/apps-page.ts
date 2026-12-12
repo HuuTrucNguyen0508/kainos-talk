@@ -51,7 +51,6 @@ export function openAppsPage(options: AppsPageOptions): AppsPage {
     options.onClose();
   };
 
-  // Only this chooser can issue changes. Drafts get no runtime or storage until Save.
   contents.ipc.handle(AppsChannel.get, options.choices);
   contents.ipc.handle(AppsChannel.add, (_, provider: unknown) => {
     if (busy || !isAccountProvider(provider)) return;

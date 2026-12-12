@@ -12,6 +12,7 @@ import android.net.Uri
 import android.telephony.SmsManager
 import android.telephony.SubscriptionManager
 import androidx.core.content.FileProvider
+import androidx.core.graphics.scale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
@@ -168,8 +169,8 @@ internal fun fitMms(frame: PcFrame.SendPicture, jpeg: ByteArray, limit: Int): By
     try {
         for (longest in listOf(1200, 900, 640, 480, 320)) {
             val scale = minOf(1.0, longest.toDouble() / maxOf(image.width, image.height))
-            val bitmap = Bitmap.createScaledBitmap(
-                image, maxOf(1, (image.width * scale).toInt()), maxOf(1, (image.height * scale).toInt()), true,
+            val bitmap = image.scale(
+                maxOf(1, (image.width * scale).toInt()), maxOf(1, (image.height * scale).toInt()), true,
             )
             try {
                 val out = ByteArrayOutputStream()

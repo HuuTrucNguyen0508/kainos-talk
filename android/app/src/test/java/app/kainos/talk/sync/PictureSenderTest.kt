@@ -53,7 +53,6 @@ class PictureSenderTest {
         return PcFrame.SendPicture(UUID.randomUUID().toString(), null, to, Base64.getEncoder().encodeToString(jpeg.toByteArray()), caption)
     }
 
-    /** Exercise Android's own decoder from the Robolectric SDK. Production uses only public APIs. */
     @Test fun androidParsesTheActualSendRequestAndBothParts() {
         val jpeg = ByteArray(270_000) { it.toByte() }
         val parser = Class.forName("com.google.android.mms.pdu.PduParser")

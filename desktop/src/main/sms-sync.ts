@@ -170,7 +170,6 @@ const CANNOT_BROWSE = 'update Kainos Talk on the phone to browse its files';
 const CANNOT_FIND_CONTACTS = 'update Kainos Talk on the phone to search its contacts';
 /** How a contacts search ends when a newer one is sent: the phone answers only the newest. */
 const SUPERSEDED = 'replaced by a newer search';
-/** What a browse, fetch, picture or contacts search is answered with. */
 type Answer = Extract<PhoneFrame, { t: 'browseResult' | 'replyResult' | 'contactsResult' | 'pictureResult' }>;
 /** What each request the phone answers by its id is answered with. */
 const EXPECTS = { browse: 'browseResult', fetch: 'replyResult', findContacts: 'contactsResult', sendPicture: 'pictureResult' } as const satisfies Record<string, Answer['t']>;

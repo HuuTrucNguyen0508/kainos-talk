@@ -644,7 +644,6 @@ let room = '';
 let otherRoom = '';
 let pcRoom = '';
 
-/** Real sessions and preloads. Serve the same local stand-in at each provider's normal origin. */
 async function withAccountsProfile(): Promise<void> {
   const profile = mkdtempSync(join(tmpdir(), 'kainos-accounts-'));
   const file = join(profile, 'kainos-state.json');
@@ -1388,7 +1387,6 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     await inPage('streamroom', `window.__share.getTracks().forEach((t) => t.stop()); 1`);
     check((await poll(() => quietSaid(page), (q) => q === null, 6000)) === null && !(await moonShown(page)), 'the share ending turns the automatic quiet off');
 
-    // Follow a real search hit to its exact bubble, then send through the fake phone only.
     const pictureTo = '+12025550144';
     const key = 'sms|t:421';
     smsPhone.send({ t: 'conversation', conversation: { ...conversation(key, 'Sam', [
