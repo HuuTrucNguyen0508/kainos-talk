@@ -47,7 +47,7 @@ private enum class Capability(val title: String, val detail: String, vararg val 
         "Calls", "See call history, answer, end and make calls. Use Bluetooth for audio.",
         permission.READ_PHONE_STATE, permission.READ_CALL_LOG, permission.ANSWER_PHONE_CALLS, permission.CALL_PHONE,
     ),
-    Contacts("Contacts", "Search this phone’s contacts from the PC.", permission.READ_CONTACTS),
+    Contacts("Contacts", "Find phone contacts on the computer.", permission.READ_CONTACTS),
     Notifications("File notifications", "Tap to open a received file. Files save either way.", permission.POST_NOTIFICATIONS),
 }
 
@@ -136,8 +136,8 @@ internal fun PhoneAccess(appInfo: Intent, onAccessChanged: () -> Unit) {
             }
             if (denied == capability) {
                 Text(
-                    if (capability == Capability.Notifications) "To enable alerts, open App info, then Notifications."
-                    else "To change access, open App info, then Permissions.",
+                    if (capability == Capability.Notifications) "Try Allow again or open App info, then Notifications."
+                    else "Try Allow again or open App info, then Permissions.",
                     style = MaterialTheme.typography.bodySmall,
                     color = c.ink,
                     modifier = Modifier.padding(bottom = sp.md),

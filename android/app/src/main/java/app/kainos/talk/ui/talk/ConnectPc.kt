@@ -216,10 +216,10 @@ private fun PairedPanel(status: SyncStatus, appInfo: Intent, onForget: () -> Uni
     }
     Column(
         Modifier.fillMaxWidth().clip(SwitchboardShapes.card).background(c.board)
-            .padding(sp.lg).semantics(mergeDescendants = true) { heading() },
+            .padding(sp.lg),
         verticalArrangement = Arrangement.spacedBy(sp.xs),
     ) {
-        Text(name, style = MaterialTheme.typography.headlineSmall, color = c.ink)
+        Text(name, style = MaterialTheme.typography.headlineSmall, color = c.ink, modifier = Modifier.semantics { heading() })
         val connected = status is SyncStatus.Connected
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(sp.md)) {
             Box(Modifier.size(MaterialTheme.sizes.iconTiny).clip(SwitchboardShapes.lamp)
@@ -262,7 +262,7 @@ private fun SaveFolderChoice() {
             refresh()
         }
     }
-    ControlRow("Files from the PC", name ?: "Downloads") {
+    ControlRow("Files from the computer", name ?: "Downloads") {
         LinkButton(if (name != null) "Change folder" else "Choose folder", onClick = { pick.launch(null) })
     }
     if (failed || lost) {
@@ -302,7 +302,7 @@ private fun SharedFoldersSection() {
             folders = store.list()
         }
     }
-    ControlRow("Folders the PC can open", "Only folders you add here are shared.") {
+    ControlRow("Shared folders", "Only folders you add here are shared.") {
         LinkButton("Add folder", onClick = { pick.launch(null) })
     }
     if (addFailed) {

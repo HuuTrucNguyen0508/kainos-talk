@@ -73,7 +73,7 @@ class TalkUiTest {
         sync.pairing.value = PairingState.Idle
         compose.waitForIdle()
         compose.onNodeWithText("Connected on the local network").assertExists()
-        compose.onNodeWithText("Folders the PC can open").assertExists()
+        compose.onNodeWithText("Shared folders").assertExists()
         compose.onNodeWithText("Only folders you add here are shared.").assertExists()
         compose.onNodeWithText("Add folder").assertExists()
         compose.onNodeWithContentDescription("Allow file notifications").assertExists()
@@ -103,7 +103,7 @@ class TalkUiTest {
             assertEquals(listOf(permission.READ_CONTACTS), request.requestedPermissions.toList())
             compose.activity.activityResultRegistry.dispatchResult(request.requestCode, mapOf(permission.READ_CONTACTS to false))
         }
-        compose.onNodeWithText("To change access, open App info, then Permissions.").assertIsDisplayed()
+        compose.onNodeWithText("Try Allow again or open App info, then Permissions.").assertIsDisplayed()
         compose.onNodeWithContentDescription("Allow contacts").assertExists()
         compose.onNodeWithText("App info").performClick()
         assertEquals("app-info", shadowOf(app).nextStartedActivity.action)
@@ -157,7 +157,7 @@ class TalkUiTest {
         sync.status.value = SyncStatus.Connected("studio-desktop")
 
         start()
-        compose.onNodeWithText("Folders the PC can open").assertExists()
+        compose.onNodeWithText("Shared folders").assertExists()
         compose.onNodeWithText("Camera").assertExists()
         compose.onNodeWithText("Documents").assertExists()
 
