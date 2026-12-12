@@ -1874,7 +1874,7 @@ async function start(): Promise<void> {
     const name = phone.name.slice(0, PHONE_NAME_MAX);
     Menu.buildFromTemplate([
       { label: 'Open Texts', click: () => activate(inbox.service.id) },
-      // Rings through silent and Do not disturb, for 30 seconds or until Stop on the phone.
+      // Rings through silent (and Do not disturb when it lets alarms through), for 30 seconds or until Stop on the phone.
       { label: 'Ring phone', enabled: phone.canRing, click: ringPhone },
       sendFilesItem(),
       // The folders the phone shares (chosen on the phone); only a phone that can share them.

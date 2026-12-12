@@ -1,5 +1,5 @@
 // Files between the PC and the phone, one at a time each way, over the phone's sync connection
-// (protocol 6, docs/share-clipboard-plan.md). A file arrives under a hidden name in the downloads
+// (since protocol 6, docs/share-clipboard-plan.md). A file arrives under a hidden name in the downloads
 // folder and takes its own name only once all of it is there; nothing is ever overwritten.
 
 import { randomBytes, randomUUID } from 'node:crypto';

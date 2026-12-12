@@ -1,7 +1,8 @@
 # Kainos Talk desktop
 
-Electron shell that hosts Proton Mail, Discord, WhatsApp, Messenger, Streamroom and Gmail in one window, plus a
-Thunderbird tab and a Texts page for the phone's SMS and RCS, each switched on or off on Choose your apps. A dock that slides up from the bottom of the window switches between them; each
+Electron shell that hosts Proton Mail, Discord, WhatsApp, Messenger, Streamroom, Gmail and Proton Drive in one
+window, plus a Thunderbird tab and a Texts page for the phone's texts and calls, each switched on or off on Choose
+your apps. A dock that slides up from the bottom of the window switches between them; each
 service runs in its own `WebContentsView` with its own persistent login (`persist:service-<id>`).
 The websites that are on load at startup. In the background they sleep and keep notifying, or
 hibernate after a while, as each one's **In the background** choice says (see **In the background**);
@@ -102,16 +103,36 @@ kainos-talk --open discord
 | `src/preload/theme.ts` | Keeps `data-theme` on the dock and Texts pages' root on the picked theme. |
 | `src/preload/bottom-edge.ts` | Reports the pointer at a page's bottom edge, or leaving the window through it, for the dock. |
 | `src/renderer/inbox.ts` | The Texts page (service id `inbox`): the phone's SMS and RCS conversations, threads, replies, new texts. |
-| `src/main/sms-sync.ts` | SMS sync server: TLS, pairing, the phone's texts, replies. Protocol in `src/shared/sync-protocol.ts`. |
+| `src/main/sms-sync.ts` | Phone sync server: TLS, pairing, the phone's texts and calls, replies, battery, Ring phone, contacts search, file lists. Protocol in `src/shared/sync-protocol.ts`. |
+| `src/main/call-popup.ts` | The incoming-call window (Answer, Decline, Decline and text…), shown while Kainos is the window in use. |
+| `src/main/call-tab.ts` | Which tab a phone call opens: ringing before connected. |
+| `src/main/call-audio.ts` | Connects the phone's Bluetooth hands-free audio through BlueZ (Linux), so call sound plays on the PC. |
+| `src/main/missed-calls.ts` | Which missed calls raise a notification: the last 15 minutes, at most 3 at a time. |
+| `src/main/media-pause.ts` | Pauses playing media (MPRIS, Linux) while a phone call rings or is on, and resumes it after. |
+| `src/shared/code.ts` | Finds a one-time code in a text, for **Copy code**. |
+| `src/main/clipboard-sync.ts` | Sends text copied on the PC to the phone (wl-clipboard on Wayland). |
+| `src/main/file-transfer.ts` | Files between the PC and the phone over the sync connection, one at a time each way. |
+| `src/main/phone-files.ts` | The Phone files window (`src/renderer/phone-files.ts`): browse the phone's shared folders and download from them. |
+| `src/main/phone-downloads.ts` | The state of each download in the Phone files window. |
+| `src/main/drive-backup.ts` | Proton Drive backup of chosen folders, through Proton's own CLI. |
 | `src/main/mdns.ts` | Announces the sync server: Avahi over D-Bus, or an in-app responder; LAN interfaces only. |
 | `test/fake-phone.ts` | A protocol-speaking stand-in for the phone, used by the unit and smoke tests. |
 | `src/main/service-runtime.ts` | One service view: session, user agent, permissions, navigation rules, load status. |
 | `src/main/away.ts` | In the background: when a page out of sight sleeps, and when one set to hibernate closes. |
 | `src/main/navigation.ts` | Which links stay in a service, open as a popup, open in a service that claims them (Streamroom), or go to the system browser. |
 | `src/shared/streamroom.ts` | Streamroom's servers: reading an address, the saved choice, and the service pointed at it. |
+| `src/main/service-recovery.ts` | Self-healing tabs: retries after a network error, the online watch, reload once after a crash. |
+| `src/main/service-status.ts` | Reduces a page's load events to its tab's status. |
+| `src/main/quiet.ts` | Quiet: your own timed or manual quiet, and the quiet that comes on while a tab shares the screen. |
+| `src/main/tab-keys.ts`, `src/main/shortcuts.ts` | Which tab Ctrl+J and Ctrl+Tab open, and which keys are the app's shortcuts. |
+| `src/renderer/lamps.ts` | Which pilot lamps light, and where, while the dock is hidden. |
+| `src/main/native-window.ts`, `src/main/hyprland.ts` | Thunderbird's window placed over its tab on Hyprland, through Hyprland's sockets. |
+| `src/main/login-item.ts` | Start at login: the autostart file on Linux, the login item elsewhere. |
+| `src/main/wayland-session.ts` | Restarts once on Wayland when a login service left `XDG_SESSION_TYPE` unset. |
+| `src/main/app-state.ts` | The saved state: its shape, loading and saving. |
 | `src/main/apps-page.ts` | Choose your apps (`src/renderer/apps.ts`, `src/preload/apps.ts`): every service with a switch. |
 | `src/main/server-dialog.ts` | The Add a Streamroom address window (`src/renderer/server.ts`, `src/preload/server.ts`). |
-| `src/main/screen-share.ts` | Screen sharing for a call app (Streamroom): the system's picker, or a menu of screens and windows. |
+| `src/main/screen-share.ts` | Screen sharing for a call app (Discord, Messenger, Streamroom): the system's picker, or a menu of screens and windows. |
 | `src/main/permissions.ts` | Notifications and mic/camera for the service's own origin, plus screen sharing and speaker choice for a call app; everything else denied. |
 | `src/main/notifications.ts` | Turns page notifications into native ones; mute and click-to-focus. |
 | `src/preload/app.ts` | The dock page's only API, `window.kainos`. |
@@ -182,7 +203,10 @@ kainos-talk --open discord
   `~/.config/autostart/kainos-talk.desktop`, which GNOME, KDE and most desktops run. A Hyprland
   session without UWSM doesn't, so start its generated unit from the config:
   `systemctl --user start 'app-kainos\x2dtalk@autostart.service'`. On Windows it is the app's
-  login item. The left island holds the Kainos mark and
+  login item. Such a systemd service passes `WAYLAND_DISPLAY` but not `XDG_SESSION_TYPE`, and
+  Electron then picks X11, where dialogs open behind the window; so on Linux, with
+  `WAYLAND_DISPLAY` set, `XDG_SESSION_TYPE` unset and no `--ozone-platform` switch, Kainos sets
+  it to `wayland` and restarts itself once (an AppImage restarts the AppImage). The left island holds the Kainos mark and
   one tab per service (logo, name, then its unread count, a dot for new activity, a bell for muted,
   a red mark when it failed to load or, on Texts, when the phone is not connected). When the names
   no longer fit, every tab but the active one drops its name, then the active name hides too.
@@ -199,6 +223,20 @@ kainos-talk --open discord
   Long device names truncate with the full name in a tooltip. While a service loads or fails, the
   dock page covers the whole window to say why, with the dock in its strip; a page in fullscreen
   covers the dock, which does not come up until it leaves fullscreen.
+- **Pilot lamps.** While the floating dock is hidden, a small lamp in a service's colour sits on
+  the window's bottom edge under each tab with something unread, where that tile would be: a bar
+  for a count, a nub for unread without one (a muted tab and the open tab light too; a
+  hibernating, failed or phone-offline one does not). Resting the pointer on them brings the dock
+  up as the bottom edge does. They never show with **Always show the dock**, on the Thunderbird
+  tab, in fullscreen, or over a notice or Choose your apps. `docs/pilot-lamps/spec.md` has the
+  details.
+- **Failed tabs heal themselves.** A page that fails to load with a network error (timed out,
+  refused, reset, name not resolved, offline and the like) tries again by itself after 5, 15 and
+  30 seconds, then every minute until it loads; the failed notice counts down to the next try and
+  keeps **Retry**. Waking the PC, or the network coming back, retries every waiting tab at once.
+  Certificate errors and blocked loads wait for **Retry**. A page that crashes reloads once by
+  itself; a second crash within a minute stays failed. `KAINOS_RETRY_DELAYS_MS` (comma-separated
+  milliseconds) replaces the delays, for tests.
 - **Hibernate**, in a website's menu, closes its page to free the memory it holds: the page's
   renderer process ends, and nothing of it stays loaded. The login, cookies and site storage stay,
   so it wakes signed in. A hibernating tab's logo turns grey with a moon after its name; it shows
@@ -210,7 +248,8 @@ kainos-talk --open discord
 - **In the background**, in a website's menu, says what the site does while it is out of sight
   (another tab is open, or the window is hidden or minimised). Each choice is kept with the window
   state.
-  - **Keep running** keeps drawing the page as if it were on screen.
+  - **Keep running** keeps drawing the page as if it were on screen. It is the default for Proton
+    Drive.
   - **Sleep, still notifying** stops drawing it and slows its timers to once a second, as a browser
     does with a background tab. Its connection stays open, so messages, notifications and the
     unread count still arrive at once. It is the default for WhatsApp, Discord, Messenger and
@@ -268,7 +307,7 @@ kainos-talk --open discord
   switching it back on finds it signed in. Texts off stops the phone sync altogether: no port
   48090, no mDNS record, and no phone island in the dock. At least one app stays on. A state from
   before this page keeps every service it had on, and a service added later that is marked opt-in
-  (Gmail) stays off until it is picked here.
+  (Gmail, Proton Drive, Thunderbird) stays off until it is picked here.
 - **Gmail** opens `mail.google.com`. It is opt-in, so an update never adds it to an existing set
   of apps. Google refuses to sign in inside apps it recognises as an embedded Chrome ("This browser
   or app may not be secure"), as it did for Google Messages, so Google's sign-in pages
@@ -290,6 +329,18 @@ kainos-talk --open discord
   Thunderbird keeps its own notifications and unread count. Off Hyprland, the tab opens
   Thunderbird in a window of its own. It is opt-in. If Kainos crashes, the window stays on
   `special:kainos` until Kainos starts again or that workspace is toggled.
+- **Proton Drive** opens `drive.proton.me`. It is opt-in, counts no unread, and keeps running in
+  the background by default so transfers don't stall. Its tab's menu also holds **Back up folders**,
+  a backup of folders on this PC into Drive (`src/main/drive-backup.ts`) through Proton's own CLI
+  (`proton-drive`, on PATH or in `~/.local/bin`; sign it in once with `proton-drive auth login`).
+  **Add a folder…** picks a folder, and each run uploads only what changed into
+  `Kainos Talk backups/<PC name>` in My files: an edited file becomes a new revision, and nothing on Drive is
+  ever deleted. Caches (`node_modules`, `.venv` and the like), Kainos' own data, Steam, the Trash,
+  system folders and symbolic links are left out, and a folder or a folder inside one can be
+  skipped. It runs 2 minutes after launch and then every hour while Kainos is open and the Drive
+  tab is on, or at once with **Back up now**; adding your whole home folder, or more than 10 GB or
+  100,000 files, asks first. It reports when a run fails, is incomplete or works again. Not on
+  Windows.
 - **Messenger** opens `www.messenger.com`. Sign-in and security checks may pass through
   `www.facebook.com`, which stays inside the view.
 - **Texts** is not a website. Google refuses its sign-in inside Kainos ("This browser or app may not
@@ -300,23 +351,45 @@ kainos-talk --open discord
     record (`src/main/mdns.ts`). On Linux it registers through the system's Avahi daemon over
     D-Bus, on real LAN interfaces only (no Docker, VPN or Tailscale), the way Kainos Player's
     `AvahiHubAdvertiser` does; elsewhere, or without Avahi, an mDNS responder inside the app does
-    it. Either way the interfaces are checked every 30 s and the record follows them. The phone never relies on a remembered IP address: it knows the PC by that
-    fingerprint and looks it up on the network again whenever a connection fails, so a new
-    address from the router is picked up by itself. There is no manual address entry. It accepts connections only from local
-    addresses. **A firewall must allow port 48090/tcp and 5353/udp from the local network**; with ufw:
+    it. Either way the interfaces are checked every 30 s and the record follows them. The phone
+    knows the PC by that fingerprint. It tries the PC's last Wi-Fi address first, looks the PC up
+    over mDNS again after a failed attempt (so a new address from the router is picked up by
+    itself), and then tries the PC's Tailscale addresses; with no Wi-Fi or Ethernet up it tries
+    Tailscale first. There is no manual address entry. The PC accepts connections from private,
+    link-local and loopback addresses, and from Tailscale's (100.64.0.0/10 and
+    fd7a:115c:a1e0::/48). **A firewall must allow port 48090/tcp and 5353/udp from the local network**; with ufw:
     `sudo ufw allow from 192.168.0.0/16 to any port 48090 proto tcp` and
     `sudo ufw allow from 192.168.0.0/16 to any port 5353 proto udp` (mDNS is how the phone finds
     the PC, so this one is required too). Over Tailscale, 48090/tcp must also be open on the
     Tailscale interface; Tailscale's own Linux firewall rules accept everything on `tailscale0`
     ahead of ufw, so on Linux nothing more is usually needed.
+  - **Tailscale.** mDNS still announces on the LAN only. Each time the phone connects, the PC's
+    welcome lists up to four of its Tailscale addresses, and the phone keeps the last ones it got,
+    so once paired on the Wi-Fi the two stay connected anywhere both are on the same tailnet.
+    Pairing itself is refused over Tailscale: it happens on the Wi-Fi only.
   - Pair on the local network first. Select this computer in the phone app, compare the six
     digits and confirm on both devices. To replace the paired phone, select **Connect another
     phone…** in the Phone panel. The PC accepts pairing requests for two minutes.
-  - Both devices use mutual TLS with pinned certificates. Android keeps its private key in
-    the Android Keystore. The PC stores the paired phone’s certificate fingerprint in
-    `sms-sync/phone.json`. Both devices use protocol 7. The features
-    each side advertises determine which controls are available. See
-    [the protocol plan](../docs/protocol-7-plan.md).
+  - Pairing: the phone shows a 6-digit code, the Texts page shows the same one, and it completes
+    only when the user confirms on both (Codes match on the phone, Connect on the PC), within two
+    minutes. The code covers both devices' certificates and a nonce from each. The phone commits
+    to its nonce (a SHA-256 hash in its first message) before it sees the PC's, and reveals it
+    only after, so a device in the middle cannot try nonces until the codes match. A pairing that
+    stops after the commitment ends after 10 seconds, and the PC then waits 2 seconds before it
+    takes the next one. While a phone is paired, the PC turns away any other phone asking to pair,
+    unless the user chose **Connect another phone…** in the Phone panel in the last two
+    minutes.
+  - Trust is mutual TLS with pinned certificates, as in Kainos Player: the phone has its own key
+    in Android's key store, and each side accepts only the certificate it paired with. No shared
+    secret exists. The PC keeps the phone's certificate fingerprint (`sms-sync/phone.json`).
+  - The protocol is version 7 (`SYNC_VERSION`), and neither side accepts an older one
+    (`MIN_SYNC_VERSION`), so the phone app and the PC app must both be 0.4.0 or newer. With an
+    older phone, the Texts page says it runs an older Kainos Talk and asks you to update the phone
+    app; the phone says the two run different versions. From 7 on, a side ignores message types it
+    does not know, so a newer phone still connects. An older phone build also sends mail and chats of other apps
+    (`mail`, `mailRemoved`, and a `conversation` whose `source` is not `sms`); the PC reads and
+    drops them without closing the connection. Only a conversation with no `source`, or `sms`,
+    is kept.
   - Pictures (MMS from the SMS inbox, and pictures from chat notifications such as RCS) are
     fetched one at a time when the thread shows them (`getImage`) and cached in memory.
     To [send a picture](../docs/picture-messaging.md), paste or drop it in the composer or
@@ -331,6 +404,62 @@ kainos-talk --open discord
     chat's number once it is gone.
   - The Texts page (`src/renderer/inbox.ts`) is a local page with its own preload; its title
     carries the unread count to the dock like the websites' titles do.
+- **The phone on the PC.** The phone island on the dock shows the paired phone. While it is
+  connected it shows the phone's battery (a bolt while charging, marked low at 15% or less) in
+  place of the word "connected". Its menu holds **Open Texts**, **Ring phone**, **Send files to
+  phone…**, **Browse phone files…**, **Connect another phone…** and **Forget** the phone. An item
+  the phone's app is too old for is greyed out.
+  - **Ring phone** plays the phone's alarm sound at full alarm volume for 30 seconds, or until
+    Stop on the phone, then puts the volume back. It rings on silent. If Do not disturb blocks
+    alarms it cannot, and the PC says the phone did not ring and why.
+  - **Calls.** With **Allow calls** on in the phone app's Connect to PC, the phone's calls come to
+    the PC. When a call rings while Kainos is the window in use, a small Incoming call window opens
+    on top in the middle of the screen, without taking the keyboard, with **Decline**, **Answer**
+    and, for a caller with a number, **Decline and text…**. Otherwise a desktop notification
+    offers the same buttons. **Decline and text…** declines, then opens that caller's conversation
+    in Texts, or New text with the number filled in. Muting Texts silences the ring; Quiet does
+    not. Texts has its own call bar (Decline, Answer, End call, the timer, and where the sound is).
+    On every other tab, a connected call shows a strip across the top of the page with the caller,
+    a timer and **End call**; clicking the caller opens Texts. There is no Mute: use the headset's
+    or the phone's.
+  - **Placing a call:** **Call a number** on the Calls list, **Call** in the header of a
+    conversation with one person, or a row of the call log.
+  - **Call sound** goes over Bluetooth. Pair the phone with the PC over Bluetooth once; on Linux
+    Kainos then connects the phone's hands-free audio itself (through BlueZ) when the phone
+    connects, a call rings or starts, the PC wakes, or you dial, and the Texts call bar has
+    **Connect again**. `KAINOS_CALL_AUDIO=0` turns this off. Media playing on the PC (MPRIS, on
+    Linux) pauses while a call rings or is on and resumes after, unless you played or stopped it
+    yourself meanwhile.
+  - **Missed calls** from the last 15 minutes raise "Missed call from …", at most three at once,
+    with **Call back** and **Text back** for a caller with a number. Clicking it opens Calls.
+  - **Copy code.** A text with a one-time code (4 to 8 digits near "code", "verification",
+    "verify", "OTP" or "passcode"; not postcodes, promo codes, phone numbers, dates or amounts)
+    gets a **Copy** button on its notification, in its bubble and in Notices, which puts the code
+    on the PC's clipboard.
+  - **Contacts by name.** In New text's To field and Call a number's Number field, type a name and
+    pick one of that person's numbers. Each search goes to the phone (at most 20 people, 10
+    numbers each), and the PC keeps nothing about contacts. The phone needs the contacts
+    permission, which **Allow texts and contacts** or **Allow calls** in Connect to PC grants.
+  - **Search texts** filters People and Notices by name or message text, and Calls by name or
+    number. When only a message matches, its row previews that message with the match marked, and
+    opening it scrolls to that message and highlights it. The PC holds the last 200 texts of each
+    conversation.
+  - **Clipboard.** Text copied on the PC goes to the phone's clipboard by itself while **Send
+    copied text to the phone** (in the Kainos mark's menu) is on, as it is by default. Text a
+    password manager marks as secret is never sent. On Wayland this needs wl-clipboard
+    (`wl-paste`); without it only text copied in Kainos itself goes. The other way is on demand:
+    the phone's **Send clipboard to PC** Quick Settings tile. Up to 100,000 characters.
+  - **Files and sharing.** **Send files to phone…** (phone island, Kainos mark's menu or tray,
+    while the phone is connected) sends files to the phone, which saves them in Downloads or the
+    folder picked in Connect to PC. On the phone, share files or text to **Kainos Talk**: files
+    land in the PC's **Folder for phone files** (Kainos mark's menu; Downloads until one is
+    picked), a single link opens on the PC, and other text is copied to the PC's clipboard. Up to
+    2 GiB a file, one file at a time each way; a name already taken gets " (1)" instead of
+    overwriting.
+  - **Phone files.** In the phone app's Connect to PC, **Folders the PC can open** lists the only
+    folders the PC can see. **Browse phone files…** opens a window of those folders, folders first
+    by name, then files newest first, 500 to a page. Pick files and **Download** them into the
+    folder for phone files. It only downloads; sending goes through **Send files to phone…**.
 - **Unread counts** come from the page title ("(3) …", "(99+) …", "• …"). Proton's title only
   counts the open folder, so for Proton the preload reads the Inbox counter in the page's
   sidebar and falls back to the title when that element is missing. The selector comes from
@@ -342,8 +471,8 @@ kainos-talk --open discord
   connections (linking GitHub and so on) therefore open in the browser.
 - **Permissions.** A service's own pages may show notifications, use the microphone and camera,
   copy to the clipboard, go fullscreen (the page then covers the whole window) and keep their
-  storage from being evicted. Streamroom, a call app, may also share the screen and choose the
-  speaker. Reading the clipboard, screen capture for every other service, location and everything
+  storage from being evicted. The call apps (Discord, Messenger and Streamroom) may also share
+  the screen and choose the speaker; Messenger opens each call in a window of its own. Reading the clipboard, screen capture for every other service, location and everything
   else are denied, and no client certificate is ever sent.
 - **Sign out** stops the page and closes its popups, then clears the service's cookies,
   storage and cache, then reloads it. A page's "leave site?" prompt never blocks Reload or
@@ -353,7 +482,8 @@ kainos-talk --open discord
   the dock's service order and hidden services, the hibernating services, each website's
   **In the background** choice, Streamroom's
   server, added addresses and this PC's port, the apps switched on, whether they have been
-  chosen, clipboard sharing, global shortcuts and Quiet (with its end time, or until turned off).
+  chosen, clipboard sharing, global shortcuts, Quiet (with its end time, or until turned off),
+  the folder for phone files, and the Proton Drive backup's folders, skipped folders and last result.
 - **Quiet** holds back Kainos' desktop notifications for a while: the tabs' own, texts, missed
   calls and backup notices. The tray and the Kainos mark's menu offer **Quiet for 30 minutes**,
   **Quiet for 1 hour**, **Quiet until I turn it off** and, while it is on, **Turn off quiet**.
@@ -366,7 +496,9 @@ kainos-talk --open discord
   `docs/quiet-and-tab-keys-plan.md` has the details.
 - **Close** hides the window to the tray when a tray is running. On Linux that means a
   StatusNotifierItem host such as a panel or waybar; with none (common on Wayland compositors),
-  closing quits.
+  closing quits. The tray icon gains an amber light while anything is unread, its tooltip gives
+  the count and any quiet, and its menu holds **Show Kainos Talk**, **Open next unread**, **Send
+  files to phone…** (while the phone is connected), the quiet items and **Quit Kainos Talk**.
 - **Shortcuts** work from the dock or inside a page:
   - Ctrl+, opens Settings. Ctrl+Shift+F searches across apps. Ctrl+Shift+P opens Commands.
     Use Cmd in place of Ctrl on macOS for these three shortcuts.

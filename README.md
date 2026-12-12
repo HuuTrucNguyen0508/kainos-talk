@@ -1,10 +1,21 @@
 # Kainos Talk
 
-One app for Proton Mail, Discord, WhatsApp, Messenger and Streamroom, with your phone's texts (SMS and RCS) and calls on the PC.
+One app for Proton Mail, Discord, WhatsApp, Messenger and Streamroom (and, if you want them, Gmail, Proton Drive and Thunderbird), with your phone's texts (SMS and RCS) and calls on the PC.
 
-- `desktop/`: the PC app (Electron). Each website runs in its own view inside one window, with a dock that slides up from the bottom to switch between them, and a Texts page shows the phone's texts.
-- `android/`: the phone app (Kotlin, Gradle). It is an SMS bridge: it sends the phone's texts (SMS and RCS from the messages app) to the PC's Texts page over the local network, and sends the replies you write there. It also shows the phone's calls on the PC, where you can answer, end and place them; the sound goes over Bluetooth. See [docs/sms-sync-plan.md](docs/sms-sync-plan.md) and [docs/calls-plan.md](docs/calls-plan.md).
-- `protocol/`: test vectors for the phone-to-PC SMS sync, checked by both apps' tests.
+- `desktop/`: the PC app (Electron). Each website runs in its own view inside one window, with a dock that slides up from the bottom to switch between them, and a Texts page shows the phone's texts and calls.
+- `android/`: the phone app (Kotlin, Gradle). It is the phone's bridge to the PC, over the local network or Tailscale. It sends the phone's texts (SMS and RCS from the messages app) to the PC's Texts page and sends the replies you write there, and brings the phone's calls to the PC.
+- `protocol/`: test vectors for the phone-to-PC sync, checked by both apps' tests.
+
+## What the phone and the PC do together
+
+- **Texts.** Read and answer the phone's SMS and RCS on the PC, start new ones, and search them. A text with a one-time code gets a **Copy** button.
+- **Calls.** Answer, decline and place the phone's calls from the PC, with the sound over Bluetooth. **Decline and text…** declines and opens a reply. During a call a strip with the caller, a timer and **End call** stays on every tab, music on the PC pauses, and missed calls offer **Call back** and **Text back**.
+- **Contacts by name.** Type a name in New text or Call a number; the PC asks the phone each time and keeps no copy of your contacts.
+- **Clipboard and sharing.** Text copied on the PC lands on the phone's clipboard; the phone's **Send clipboard to PC** tile sends the other way. Share files, links or text from the phone to Kainos Talk, and send files from the PC with **Send files to phone…**.
+- **Phone files.** Choose folders on the phone that the PC may open, then download from them with **Browse phone files…**.
+- **Battery and Ring phone.** The dock shows the phone's battery, and **Ring phone** rings it at full volume, even on silent.
+
+[desktop/README.md](desktop/README.md) explains each of these in detail. The designs are in [docs/](docs/), such as [docs/sms-sync-plan.md](docs/sms-sync-plan.md), [docs/calls-plan.md](docs/calls-plan.md) and [docs/protocol-7-plan.md](docs/protocol-7-plan.md).
 
 ## Everyday controls
 
@@ -33,6 +44,10 @@ Download both apps from the [latest release](https://github.com/HuuTrucNguyen050
   Under **Phone access**, allow **Texts** for SMS history and sending, and **Contacts** for names.
 - **Calls on the PC:** in the phone app, allow **Calls** under **Phone access**, and pair the phone with the
   PC over Bluetooth so call audio plays through the PC.
+- **Keep both on the same release line.** The phone and PC apps from 0.4.0 on speak sync
+  protocol 7 and refuse older ones, so a 0.3.x phone can't connect to a 0.4.x PC, or the other
+  way round. Any 0.4.x phone connects to any 0.4.x PC; a feature the phone app is too old for
+  is greyed out on the PC until the phone app is updated.
 
 On first launch the PC app asks which apps you want; change them any time with **Choose apps…**
 in the Kainos mark's menu on the dock.
