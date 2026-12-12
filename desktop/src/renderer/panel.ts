@@ -10,6 +10,8 @@ const search = document.querySelector<HTMLInputElement>('#search')!;
 const list = document.querySelector('main')!;
 const tabs = document.querySelectorAll<HTMLButtonElement>('[data-tab]');
 const icons: Record<PanelRow['icon'], string> = {
+  search: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6',
+  settings: 'M3 6h3m4 0h11M3 12h11m4 0h3M3 18h5m4 0h9M6 4h4v4H6zM14 10h4v4h-4zM8 16h4v4H8z',
   app: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   phone: 'M7 2h10q2 0 2 2v16q0 2-2 2H7q-2 0-2-2V4q0-2 2-2zM11 18h2',
   quiet: 'M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12z',

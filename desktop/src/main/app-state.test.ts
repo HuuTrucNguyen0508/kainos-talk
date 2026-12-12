@@ -303,3 +303,8 @@ test('restores independent account settings only for known account ids', () => {
   assert.deepEqual(removed.mutedServiceIds, []);
   assert.deepEqual(removed.awayModes, { discord: 'run' });
 });
+
+test('only an explicit reduce motion preference is restored', () => {
+  assert.equal(parseAppState({ reducedMotion: true }, ids).reducedMotion, true);
+  assert.equal(parseAppState({ reducedMotion: 'true' }, ids).reducedMotion, undefined);
+});

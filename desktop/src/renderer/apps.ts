@@ -73,7 +73,9 @@ async function editAccount(service: AppChoice): Promise<void> {
     const order = addToOrder(rows.map((row) => row.id), rows.flatMap((row) => row.account ?? []), draft.account);
     choices = { ...choices, services: rows.toSpliced(order.indexOf(draft.id), 0, draft) };
     render();
-    list.querySelector<HTMLInputElement>(`input[value="${draft.id}"]`)?.focus();
+    const added = list.querySelector<HTMLInputElement>(`input[value="${draft.id}"]`);
+    added?.closest('.app')?.setAttribute('data-added', '');
+    added?.focus();
     status.textContent = `${draft.name} added. Sign in when its tab opens.`;
     return;
   }

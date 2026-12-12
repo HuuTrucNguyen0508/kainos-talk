@@ -638,3 +638,11 @@ body[data-lamps] .dock {
     opacity: 0.45;
   }
 }
+
+/* A tab change settles the icon without moving its hit area, text or unread lamp. */
+@media (prefers-reduced-motion: no-preference) {
+  .tab[aria-current='page'] .tile { animation: select-tile 185ms cubic-bezier(.15,.8,.25,1); }
+  @keyframes select-tile {
+    from { transform: translateY(2px) scale(.93); }
+  }
+}

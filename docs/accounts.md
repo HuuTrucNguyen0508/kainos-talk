@@ -4,7 +4,7 @@ You can keep separate logins open for Gmail, Proton Mail, WhatsApp, Messenger, a
 
 ## Add a login
 
-1. Open the Kainos mark on the dock and select **Choose apps**.
+1. Press **Ctrl+,** and select **Manage…** in Settings, or choose **Choose apps…** from the dock menu.
 2. Select **+ Account** beside the service. Check the number on the new tab in the dock preview.
 3. Select **Save**, or **Start** on first launch.
 4. Sign in through the service in the new tab. If you added several tabs, the last one opens first.

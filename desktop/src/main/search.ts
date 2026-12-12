@@ -1,14 +1,11 @@
-import { BrowserWindow, screen, type BaseWindow, type IpcMainEvent, type NativeImage, type WebContents } from 'electron';
-import { join } from 'node:path';
+import type { BrowserWindow, IpcMainEvent, WebContents } from 'electron';
+import { toolWindow, type ToolOptions } from './tool-window.ts';
 import { SearchChannel, MAX_SEARCH_LENGTH, type SearchState } from '../shared/search.ts';
 import type { SmsState } from '../shared/sms.ts';
 import { highlight, pageStatus, searchPage, type SearchService } from './search-pages.ts';
 import { searchTexts } from './search-texts.ts';
 
-export function createSearch(options: {
-  parent: BaseWindow;
-  icon: NativeImage;
-  background(): string;
+export function createSearch(options: ToolOptions & {
   services(): readonly SearchService[];
   sms(): SmsState | undefined;
   openText(key: string, messageId?: string): void;
@@ -140,26 +137,9 @@ export function createSearch(options: {
       dialog.focus();
       return;
     }
-    const area = screen.getDisplayMatching(options.parent.getBounds()).workAreaSize;
-    const opened = new BrowserWindow({
-      parent: options.parent, title: 'Kainos Talk — Search',
-      width: Math.min(570, area.width), height: Math.min(590, area.height),
-      minWidth: 350, minHeight: 360,
-      ...(process.platform === 'linux' && { type: 'dialog', resizable: false }),
-      show: false, icon: options.icon, backgroundColor: options.background(),
-      webPreferences: {
-        preload: join(__dirname, 'preload-search.cjs'),
-        sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false,
-      },
-    });
+    const opened = toolWindow(options, 'search', 'Kainos Talk — Search', 570, 590);
     dialog = opened;
     listen(opened);
-    opened.setMenu(null);
-    opened.on('page-title-updated', (event) => event.preventDefault());
-    opened.webContents.on('will-navigate', (event) => event.preventDefault());
-    opened.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    opened.webContents.once('did-finish-load', () => { if (!opened.isDestroyed()) opened.show(); });
-    void opened.loadFile(join(__dirname, 'renderer', 'search.html'));
   }
   return { show, update: () => refresh?.(), close, contents: (): WebContents | undefined => dialog?.webContents };
 }

@@ -117,7 +117,6 @@ code { display: block; padding: 3px 0; font-size: 14px; user-select: all; }
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-reduce-motion]) fieldset label:hover .theme-sample { transform: translateY(-2px); }
   .theme-sample, input[role=switch]::after { transition: transform 165ms cubic-bezier(.2,.8,.2,1); }
-  button, input[role=switch] { transition: background-color 140ms ease, border-color 140ms ease; }
   section:not([hidden]) { animation: open-section 160ms ease-out; }
   @keyframes open-section {
     from { opacity: .5; transform: translateX(6px); }

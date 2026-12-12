@@ -1,6 +1,6 @@
 # Search texts and loaded pages
 
-Open **Search** and type a name or phrase. Use the up and down arrow keys to select a result. Press Enter to open it or Escape to close the window.
+Press **Ctrl+Shift+F** or choose **Search across apps…** in the tray. Type a name or phrase. Use the up and down arrow keys to select a result. Press Enter to open it or Escape to close the window.
 
 | Source | Search scope | What opens |
 | --- | --- | --- |

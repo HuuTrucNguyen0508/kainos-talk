@@ -326,3 +326,10 @@ footer {
     padding-block: 12px;
   }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .app[data-added] { animation: add-login 170ms ease-out; }
+  @keyframes add-login {
+    from { transform: translateY(-5px); opacity: .6; }
+  }
+}

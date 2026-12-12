@@ -15,6 +15,8 @@ export interface Controls {
   open(to: Destination): void;
   next(): void;
   choose(): void;
+  settings(): void;
+  search(): void;
   show(tab: PanelTab): void;
   send(): void;
   browse(): void;
@@ -102,6 +104,8 @@ export function panelContent(tab: PanelTab, c: Controls): PanelContent {
     rows: [
       { id: 'next', icon: 'next', label: 'Open next unread', disabled: !c.hasUnread, badge: 'Ctrl+J', run: c.next },
       { id: 'catch-up', icon: 'quiet', label: 'Catch up', badge: count ? String(count) : '', stay: true, run: () => c.show('catch-up') },
+      { id: 'search', icon: 'search', label: 'Search across apps', badge: 'Ctrl+Shift+F', run: c.search },
+      { id: 'settings', icon: 'settings', label: 'Settings', badge: 'Ctrl+,', run: c.settings },
       ...rows,
       ...recent,
       ...(phone ? [{ id: 'phone', icon: 'phone' as const, label: 'Phone controls', detail: phone.name.slice(0, 60), stay: true, run: () => c.show('phone') }, ...shared] : texts ? [link] : []),

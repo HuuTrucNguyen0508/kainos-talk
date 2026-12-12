@@ -54,8 +54,6 @@ nav:has([data-tab=phone][aria-pressed=true])::after { transform: translateX(100%
 nav:has([data-tab=catch-up][aria-pressed=true])::after { transform: translateX(200%); }
 @media (prefers-reduced-motion: no-preference) {
   nav::after { transition: transform 190ms cubic-bezier(.2,.8,.2,1); }
-  nav button { transition: color 140ms ease; }
-  main button { transition: background-color 100ms ease-out; }
   main[data-direction=right] { animation: enter-right 165ms ease-out; }
   main[data-direction=left] { animation: enter-left 165ms ease-out; }
   main[data-cleared] p { animation: cleared 180ms ease-out; }

@@ -535,7 +535,7 @@ function lampNode(id: string, unread: LampKind): LampNode {
 
 /** Takes a lamp out; while the lamps are on show it sinks first, its strip kept till then. */
 function putOut(id: string, lamp: LampNode): void {
-  if (!frame.lamps || reducedMotion.matches) {
+  if (!frame.lamps || reducedMotion.matches || document.documentElement.hasAttribute('data-reduce-motion')) {
     clearTimeout(lamp.sinking);
     lamp.node.remove();
     lampNodes.delete(id);

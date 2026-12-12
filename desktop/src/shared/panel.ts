@@ -11,7 +11,7 @@ export interface PanelRow {
   readonly checked?: boolean;
   readonly brand?: ServiceIcon;
   readonly searchOnly?: boolean;
-  readonly icon: 'app' | 'phone' | 'quiet' | 'folder' | 'ring' | 'text' | 'calls' | 'keys' | 'clipboard' | 'clear' | 'next';
+  readonly icon: 'app' | 'phone' | 'quiet' | 'folder' | 'ring' | 'text' | 'calls' | 'keys' | 'clipboard' | 'clear' | 'next' | 'settings' | 'search';
 }
 
 export interface PanelState {

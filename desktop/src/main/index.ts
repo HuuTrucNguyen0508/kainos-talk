@@ -40,6 +40,9 @@ import { createServiceRuntime, type ServiceRuntime } from './service-runtime.ts'
 import { parseOnlinePollInterval, parseRetryDelays, watchOnline } from './service-recovery.ts';
 import { NO_QUIET, quietAt, quietFor, quietLabel, silenced, turnedOff, untilQuietEnds, userQuietAt, withSharing, type QuietState, type UserQuiet } from './quiet.ts';
 import { CatchUp, type Destination } from './catch-up.ts';
+import { createSearch } from './search.ts';
+import { createSettings } from './settings.ts';
+import { SettingsChannel } from '../shared/settings.ts';
 import { createPanel } from './panel.ts';
 import { panelContent } from './panel-content.ts';
 import { GLOBAL_KEYS, registerKeys, launchAction, shortcutFor } from './shortcuts.ts';
@@ -415,6 +418,8 @@ async function start(): Promise<void> {
       next: openNext,
       choose: () => { showWindow(); showApps(); },
       show: panel.show,
+      settings: () => settings.show(),
+      search: () => search.show(),
       send: () => void sendFilesToPhone(),
       browse: () => phoneFiles.show(),
       ring: ringPhone,
@@ -426,6 +431,77 @@ async function start(): Promise<void> {
       refresh: render,
     }),
   });
+  const search = createSearch({
+    parent: win,
+    icon: icons.plain,
+    background: themeBackground,
+    sms: () => isOn('inbox') ? sms?.state() : undefined,
+    services: () => state.serviceOrder.filter(isOn).flatMap((id) => {
+      const runtime = runtimeById(id);
+      if (!runtime || runtime.service.localPage || runtime.service.nativeApp) return [];
+      return [{ id, name: runtime.service.name, status: runtime.status().kind, webContents: runtime.view()?.webContents }];
+    }),
+    openText: (key, messageId) => {
+      showOnTab('inbox');
+      const view = smsView();
+      if (!view) return;
+      const jump = () => {
+        if (view === smsView() && sms?.state().conversations.some((item) => item.key === key)) {
+          view.send(SmsChannel.openKey, key, messageId);
+        }
+      };
+      if (view.isLoadingMainFrame()) view.once('did-finish-load', jump);
+      else jump();
+    },
+    openService: (id) => {
+      runtimeById(id)?.setCallInFront(false);
+      showOnTab(id);
+    },
+  });
+  const settings = createSettings({
+    parent: win,
+    icon: icons.plain,
+    background: themeBackground,
+    state: () => ({
+      theme: state.theme,
+      dock: state.dockAlwaysShown,
+      reducedMotion: !!state.reducedMotion,
+      login: loginEnabled(),
+      keys: wayland ? undefined : !!state.globalKeys,
+      quiet: quietLabel(quietNow(), clockTime),
+      apps: state.serviceOrder.filter(isOn).map((id) => ({
+        id, name: runtimeById(id)!.service.name, muted: state.mutedServiceIds.includes(id),
+      })),
+      phone: sms?.state().phone ? phoneName() : undefined,
+      clipboard: state.sendClipboard,
+      folder: homeRelative(receiveFolder()),
+    }),
+    change(change, owner) {
+      switch (change.kind) {
+        case 'theme': return chooseTheme(change.value);
+        case 'dock': return setDock(change.value);
+        case 'reducedMotion':
+          updateState({ reducedMotion: change.value }, 0);
+          for (const page of themedPages()) page.send(SettingsChannel.motion, change.value);
+          return;
+        case 'keys':
+          if (!!state.globalKeys !== change.value) setGlobalKeys(change.value);
+          return;
+        case 'login': return setLogin(change.value);
+        case 'clipboard':
+          if (sms?.state().phone && state.sendClipboard !== change.value) toggleClipboard();
+          return;
+        case 'mute':
+          if (isOn(change.id)) setMuted(change.id, change.value);
+          return;
+        case 'quiet': return setUserQuiet(change.value === 0 ? undefined : quietFor(change.value === 'manual' ? undefined : change.value, Date.now()));
+        case 'apps': showWindow(); return showApps();
+        case 'phone': return panel.show('phone');
+        case 'catch-up': return panel.show('catch-up');
+        case 'folder': return void chooseReceiveFolder(owner);
+      }
+    },
+  });
   const sendSmsState = () => {
     if (sms) smsView()?.send(SmsChannel.state, sms.state());
   };
@@ -434,6 +510,7 @@ async function start(): Promise<void> {
   const callAudio = await startCallAudio(() => {
     sendSmsState();
     panel.update();
+    settings.update();
   });
   const connectCallAudio = () => callAudio.ensure(sms?.state().phone?.name);
   /** What the last change showed: to connect only on a new phone link or a new call, and to tell a Ring phone that ended. */
@@ -486,6 +563,7 @@ async function start(): Promise<void> {
       onLinkLost: phoneFiles.linkLost,
       onPhoneChanged: () => {
         textAfterDecline = undefined;
+        search.close();
         phoneFiles.phoneChanged();
         catchUp.clear('inbox');
         panel.close();
@@ -537,6 +615,7 @@ async function start(): Promise<void> {
     return smsStarting;
   }
   async function stopSms(): Promise<void> {
+    search.close();
     await smsStarting?.catch(() => {});
     const running = sms;
     sms = undefined;
@@ -733,6 +812,8 @@ async function start(): Promise<void> {
     return [
       { label: 'Commands…', accelerator: 'CmdOrCtrl+Shift+P', registerAccelerator: false, click: () => panel.show('commands') },
       { label: catchUp.total ? `Catch up (${catchUp.total})` : 'Catch up', click: () => panel.show('catch-up') },
+      { label: 'Search across apps…', accelerator: 'CmdOrCtrl+Shift+F', registerAccelerator: false, click: () => search.show() },
+      { label: 'Settings…', accelerator: 'CmdOrCtrl+,', registerAccelerator: false, click: () => settings.show() },
     ];
   }
   function trayMenu(): Menu {
@@ -957,6 +1038,7 @@ async function start(): Promise<void> {
   // layout() also moves a desktop app's window away with the window, and back.
   win.on('show', layout);
   win.on('hide', layout);
+  win.on('hide', search.close);
   win.on('minimize', layout);
   win.on('restore', layout);
 
@@ -997,6 +1079,8 @@ async function start(): Promise<void> {
     tray?.setToolTip([label ? `${APP_NAME}: ${label === '•' ? 'new' : label} unread` : APP_NAME, quiet].filter(Boolean).join('. '));
     // The tray menu follows what is unread, quiet and the phone's link.
     panel.update();
+    settings.update();
+    search.update();
     if (!quiet && !sharing && heldSinceSummary) {
       heldSinceSummary = false;
       if (catchUp.total) notifyDesktop('Notifications resumed', 'Open Catch up to see what you missed.', () => panel.show('catch-up'));
@@ -1112,11 +1196,13 @@ async function start(): Promise<void> {
     }
     updateState({ globalKeys: enable }, 0);
     panel.update();
+    settings.update();
   }
 
   function toggleClipboard(): void {
     updateState({ sendClipboard: !state.sendClipboard }, 0);
     panel.update();
+    settings.update();
   }
 
   let pickedAt = 0;
@@ -1185,6 +1271,7 @@ async function start(): Promise<void> {
     });
     if (response !== 0) return;
     try {
+      search.close();
       await runtime.signOut();
       catchUp.clear(runtime.service.id);
       render();
@@ -1241,6 +1328,7 @@ async function start(): Promise<void> {
    * start page if the tab is awake; a link being opened passes false, since it loads the link.
    */
   function useServers(servers: StreamroomServers, reload = true): void {
+    search.close();
     updateState({ streamroom: servers }, 0);
     const runtime = runtimeById(STREAMROOM_ID);
     if (!runtime) return;
@@ -1385,6 +1473,7 @@ async function start(): Promise<void> {
     });
     if (response !== 0 || win.isDestroyed()) return false;
     try {
+      search.close();
       await runtime.signOut('remove');
     } catch (error) {
       await dialog.showMessageBox(win, {
@@ -1476,11 +1565,17 @@ async function start(): Promise<void> {
   }
 
   /** Kainos' own pages: the dock, the Texts page and the call strip. Service pages keep their own colours. */
-  const themedPages = () => [dockContents, smsView(), ...[...natives.keys()].map(nativePage), serverDialog, panel.contents(), phoneFiles.contents(), apps?.view.webContents, callStrip.webContents, callPopupContents].filter((contents): contents is WebContents => contents !== undefined && !contents.isDestroyed());
+  const themedPages = () => [dockContents, smsView(), ...[...natives.keys()].map(nativePage), serverDialog, panel.contents(), settings.contents(), search.contents(), phoneFiles.contents(), apps?.view.webContents, callStrip.webContents, callPopupContents].filter((contents): contents is WebContents => contents !== undefined && !contents.isDestroyed());
   function chooseTheme(theme: ThemeChoice): void {
     updateState({ theme }, 0);
     paintThemeBackground();
+    settings.update();
     for (const contents of themedPages()) contents.send(Channel.theme, theme);
+  }
+
+  function setDock(on: boolean): void {
+    updateState({ dockAlwaysShown: on }, 0);
+    render();
   }
 
   function openBarMenu(at: MenuPoint | undefined): void {
@@ -1491,10 +1586,7 @@ async function start(): Promise<void> {
         label: 'Always show the dock',
         type: 'checkbox',
         checked: state.dockAlwaysShown,
-        click: () => {
-          updateState({ dockAlwaysShown: !state.dockAlwaysShown }, 0);
-          render();
-        },
+        click: () => setDock(!state.dockAlwaysShown),
       },
       {
         label: 'Hidden services',
@@ -1523,25 +1615,24 @@ async function start(): Promise<void> {
 
   const atLogin = loginItem({ platform: process.platform, env: process.env, execPath: process.execPath, isPackaged: app.isPackaged, appPath: app.getAppPath(), api: app });
   /** Starting at login keeps the phone's link up after a restart, with no window to open first. */
-  function startAtLoginItem(): MenuItemConstructorOptions {
-    let on = false;
+  function loginEnabled(): boolean {
     try {
-      on = atLogin.enabled();
+      return atLogin.enabled();
     } catch (error) {
       console.warn('could not read the login item', error);
+      return false;
     }
-    return {
-      label: 'Start at login',
-      type: 'checkbox',
-      checked: on,
-      click: () => {
-        try {
-          atLogin.set(!on);
-        } catch (error) {
-          dialog.showErrorBox(APP_NAME, `Could not ${on ? 'stop' : 'start'} Kainos Talk at login: ${error instanceof Error ? error.message : String(error)}`);
-        }
-      },
-    };
+  }
+  function setLogin(on: boolean): void {
+    try {
+      atLogin.set(on);
+    } catch (error) {
+      dialog.showErrorBox(APP_NAME, `Could not ${on ? 'start' : 'stop'} Kainos Talk at login: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    settings.update();
+  }
+  function startAtLoginItem(): MenuItemConstructorOptions {
+    return { label: 'Start at login', type: 'checkbox', checked: loginEnabled(), click: (item) => setLogin(item.checked) };
   }
 
   /** The Drive tab's Back up folders: how the last run went and why, the folders, and Back up now. */
@@ -1706,15 +1797,18 @@ async function start(): Promise<void> {
     return join(app.getPath('home'), 'Downloads');
   }
 
-  async function chooseReceiveFolder(): Promise<void> {
+  async function chooseReceiveFolder(owner: BaseWindow = win): Promise<void> {
     const options: Electron.OpenDialogOptions = {
       title: 'Save files from the phone to',
       buttonLabel: 'Choose',
       defaultPath: receiveFolder(),
       properties: ['openDirectory', 'createDirectory'],
     };
-    const { canceled, filePaths } = win.isVisible() ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
-    if (!canceled && filePaths[0]) updateState({ receiveFolder: filePaths[0] }, 0);
+    const { canceled, filePaths } = owner.isVisible() ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options);
+    if (!canceled && filePaths[0]) {
+      updateState({ receiveFolder: filePaths[0] }, 0);
+      settings.update();
+    }
   }
 
   /** Picks files and sends them to the phone's chosen folder, one at a time. */
@@ -1816,6 +1910,8 @@ async function start(): Promise<void> {
       if (input.isAutoRepeat) return;
       if (shortcut.kind === 'quit') app.quit();
       else if (shortcut.kind === 'commands') panel.show('commands');
+      else if (shortcut.kind === 'settings') settings.show();
+      else if (shortcut.kind === 'search') search.show();
       else if (shortcut.kind === 'switch-pane') switchPane(contents);
       else if (shortcut.kind === 'reload') runtimeById(state.activeServiceId)?.reload(shortcut.ignoreCache);
       else if (shortcut.kind === 'next-unread') {
@@ -1851,6 +1947,7 @@ async function start(): Promise<void> {
   // Dock IPC. Only the dock page may call it, and only with known service ids.
   const fromDock = (event: IpcMainEvent | Electron.IpcMainInvokeEvent) => event.sender === dockContents;
   ipcMain.handle(Channel.getSnapshot, (event) => (fromDock(event) ? snapshot() : undefined));
+  ipcMain.handle(SettingsChannel.getMotion, (event) => themedPages().includes(event.sender) && !!state.reducedMotion);
   ipcMain.handle(Channel.getTheme, (event) => (themedPages().includes(event.sender) ? state.theme : undefined));
   const onDock = (channel: string, act: (runtime: ServiceRuntime, extra: unknown) => void) =>
     ipcMain.on(channel, (event, id: unknown, extra: unknown) => {
@@ -2006,6 +2103,8 @@ async function start(): Promise<void> {
 
   win.on('closed', () => {
     panel.close();
+    settings.close();
+    search.close();
     clearTimeout(revealTimer);
     clearTimeout(quietTimer);
     onlineWatch.stop();

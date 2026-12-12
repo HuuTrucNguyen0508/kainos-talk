@@ -66,6 +66,16 @@ motion.addEventListener('change', showMotion);
 
 function notifications(apps: SettingsState['apps']): void {
   const list = byId('notifications');
+  const controls = list.querySelectorAll<HTMLInputElement>('input');
+  if (controls.length === apps.length && apps.every(({ id }, index) => controls[index]?.dataset.app === id)) {
+    // Keep focus and the switch animation when a change comes back from the main process.
+    controls.forEach((toggle, index) => {
+      const app = apps[index]!;
+      toggle.checked = !app.muted;
+      toggle.previousElementSibling!.textContent = app.name;
+    });
+    return;
+  }
   const focused = document.activeElement;
   const previous = focused instanceof HTMLInputElement ? focused.dataset.app : undefined;
   list.replaceChildren();

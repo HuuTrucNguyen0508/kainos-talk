@@ -121,3 +121,11 @@ test('a conflict on the second global shortcut releases only the first', () => {
   assert.equal(registerKeys({ ...host, register: () => { throw Error('unavailable'); } }, noop, noop), false);
   assert.equal(released.length, 1);
 });
+
+test('Settings and unified search leave in-page Find and text composition alone', () => {
+  assert.deepEqual(shortcutFor(press(',', 'Comma', ctrl), 'linux', 2), { kind: 'settings' });
+  assert.deepEqual(shortcutFor(press('F', 'KeyF', { meta: true, shift: true }), 'darwin', 2), { kind: 'search' });
+  assert.deepEqual(shortcutFor(press('f', 'KeyF', { control: true, shift: true }), 'win32', 2), { kind: 'search' });
+  assert.equal(shortcutFor(press('f', 'KeyF', ctrl), 'linux', 2), undefined);
+  assert.equal(shortcutFor(press(',', 'Comma', { ...ctrl, isComposing: true }), 'linux', 2), undefined);
+});

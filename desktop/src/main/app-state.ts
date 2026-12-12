@@ -47,6 +47,7 @@ export interface AppState {
   /** Text copied on the PC goes to the phone's clipboard. Text from the phone always lands. */
   readonly sendClipboard: boolean;
   readonly globalKeys?: boolean;
+  readonly reducedMotion?: boolean;
   /** The folder the user chose for files from the phone; without one they go to ~/Downloads. */
   readonly receiveFolder?: string;
   /** Folders backed up to Proton Drive while its tab is on. */
@@ -172,6 +173,7 @@ export function parseAppState(raw: unknown, baseIds: readonly string[], rules: S
     // A state saved before the welcome existed belongs to someone who already set Kainos up.
     welcomed: Array.isArray(raw.enabledServiceIds) ? raw.welcomed === true : true,
     sendClipboard: raw.sendClipboard === true,
+    ...(raw.reducedMotion === true && { reducedMotion: true }),
     ...(raw.globalKeys === true && { globalKeys: true }),
     ...(typeof raw.receiveFolder === 'string' && isAbsolute(raw.receiveFolder) && { receiveFolder: raw.receiveFolder }),
     driveBackupFolders: parseFolders(raw.driveBackupFolders),

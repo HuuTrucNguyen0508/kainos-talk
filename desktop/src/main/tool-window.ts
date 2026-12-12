@@ -8,7 +8,7 @@ export interface ToolOptions {
 }
 
 /** Locally bundled tools open as floating children on Linux, including on a tiling desktop. */
-export function toolWindow(options: ToolOptions, page: 'settings' | 'panel', title: string, width: number, height: number): BrowserWindow {
+export function toolWindow(options: ToolOptions, page: 'settings' | 'panel' | 'search', title: string, width: number, height: number): BrowserWindow {
   const area = screen.getDisplayMatching(options.parent.getBounds()).workAreaSize;
   const opened = new BrowserWindow({
     title, width: Math.min(width, area.width), height: Math.min(height, area.height),

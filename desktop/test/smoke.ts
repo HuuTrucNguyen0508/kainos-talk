@@ -726,6 +726,19 @@ async function withAccountsProfile(): Promise<void> {
     check(await read(other) === 'undefined/', 'same-origin second login starts empty');
     await write(other, 'second');
     check(await read(mail) === 'first/profile=first' && await read(other) === 'second/profile=second', 'simultaneous logins isolate cookies and local storage');
+    await run(mail, 'document.body.append("Shared agenda")');
+    await run(other, 'document.body.append("Shared agenda · Shared agenda")');
+    await action(mail).click();
+    await sendKey(app, 'dock', 'F', ['control', 'shift']);
+    const lookup = await page('search');
+    await lookup.locator('input').fill('Shared agenda');
+    await lookup.getByText('2 results').waitFor({ timeout: 6000 });
+    const results = await lookup.locator('main button').allInnerTexts();
+    check(results.length === 2 && results.some((label) => /Proton Mail 2.*2 matches/s.test(label)) &&
+      results.some((label) => /Proton Mail.*1 match/s.test(label)), 'Search returns separate rendered counts for both accounts', results.join(' '));
+    await lookup.screenshot({ path: join(verify, 'search-accounts.png') });
+    await lookup.locator('main button').filter({ hasText: 'Proton Mail 2' }).click();
+    check(await poll(() => activeTab(dock), (id) => id === other, 5000) === other, 'opening a search result selects its own account');
     await run(other, 'new Notification("Fixture extra") && true');
     check(await poll(async () => bus!.notifications.some((item) => item.summary === 'Proton Mail 2 · Fixture extra'), Boolean, 5000), 'desktop notifications identify the numbered login');
     await clickMenu(dock, other, 'Mute notifications');
@@ -738,6 +751,12 @@ async function withAccountsProfile(): Promise<void> {
     await clickMenu(dock, other, 'Hibernate');
     await dock.waitForSelector(`.tab[data-id="${other}"][data-status="hibernated"]`);
     check(await run(other, '1') === undefined && await read(mail) === 'first/profile=first', 'hibernation leaves the first login running');
+    await clickMenu(dock, null, 'Search across apps');
+    const skipped = await page('search');
+    await skipped.locator('input').fill('Shared agenda');
+    await skipped.getByText('Pages skipped').waitFor({ timeout: 6000 });
+    check(await run(other, '1') === undefined && (await skipped.locator('main').innerText()).includes('Proton Mail 2'), 'Search names a hibernated account without waking it');
+    await skipped.keyboard.down('Escape');
     await action(other).click();
     await dock.waitForSelector(`.tab[data-id="${other}"][data-status="ready"]`);
     await screenshot(app, 'accounts-dock', { x: 0, y: 756, width: 1280, height: 64, scale: 1 });
@@ -767,7 +786,9 @@ async function withAccountsProfile(): Promise<void> {
     const after = await poll(() => read(other).catch(() => undefined), (value) => value === 'undefined/', 7000);
     check(after === 'undefined/' && await read(mail) === 'first/profile=first', 'sign-out clears only that login');
     await write(other, 'again');
-    await clickMenu(dock, null, 'Choose apps');
+    await clickMenu(dock, null, 'Settings');
+    const settings = await page('settings');
+    await settings.locator('#manage').click();
     const manage = await page('apps');
     await manage.waitForSelector('[data-add]');
     await manage.screenshot({ path: join(verify, 'accounts-manage.png') });
@@ -1070,7 +1091,7 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
       return { title: current?.getTitle(), child: !!current?.getParentWindow() };
     });
     const phonePanel = await panelInfo();
-    check(phonePanel.child && phonePanel.title === 'Kainos Talk — Phone', 'Phone has its own title and belongs to the main window');
+    check(phonePanel.child === (process.platform === 'linux') && phonePanel.title === 'Kainos Talk — Phone', 'Phone has its own title and floats as a child on Linux');
     check(await controls.locator('h1').innerText() === 'Pixel 9', 'phone button opens the connected device');
     const sync = controls.locator('[data-id=clipboard]');
     check(await sync.getAttribute('aria-checked') === 'false', 'a new phone starts with clipboard sharing off');
@@ -1085,6 +1106,41 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     await controls.keyboard.down('Escape');
     await poll(async () => controls.isClosed(), Boolean, 3000);
     check(controls.isClosed(), 'Escape closes the phone panel');
+    await sendKey(app, 'dock', ',', ['control']);
+    const preferences = await poll(async () => app.windows().find((w) => w.url().endsWith('/renderer/settings.html')), Boolean, 5000);
+    if (!preferences) throw Error('Settings did not open');
+    preferences.setDefaultTimeout(5000);
+    await preferences.locator('input[value=bakelite]').click();
+    const themed = await poll(() => themeAttributes(app, page), (s) => s === 'dock bakelite, texts bakelite', 5000);
+    check(themed === 'dock bakelite, texts bakelite', 'Ctrl+, opens Settings and theme changes reach both dock and Texts');
+    await preferences.screenshot({ path: join(verify, 'settings.png'), animations: 'disabled' });
+    await pickTheme(app, page, 'Carbon');
+    await preferences.waitForSelector('input[value=carbon]:checked');
+    check(await preferences.locator('input[value=carbon]').isChecked(), 'a theme change in the dock updates the open Settings page');
+    await preferences.locator('input[value=system]').click();
+    const motion = () => inPage<boolean>('inbox', "document.documentElement.hasAttribute('data-reduce-motion')");
+    await preferences.locator('#reducedMotion').click();
+    await page.waitForSelector('html[data-reduce-motion]');
+    check(await poll(motion, Boolean, 4000), 'motion preference reaches open Texts and dock pages');
+    await preferences.locator('#reducedMotion').click();
+    check(!await poll(motion, (value) => !value, 4000), 'animations can be restored without restarting');
+    await preferences.locator('[aria-controls=phone]').click();
+    check(await preferences.locator('#clipboard').isChecked() && await preferences.locator('#phone-name').innerText() === 'Pixel 9', 'Settings and Phone agree on the paired device and clipboard opt-in');
+    await preferences.locator('[aria-controls=alerts]').click();
+    const roomNotifications = preferences.locator('[data-app=streamroom]');
+    const muted = () => (JSON.parse(readFileSync(stateFile, 'utf8')).mutedServiceIds as string[]).includes('streamroom');
+    await roomNotifications.click();
+    check(await poll(async () => muted(), Boolean, 4000), 'Settings can mute a single app');
+    await roomNotifications.click();
+    check(!await poll(async () => muted(), (value) => !value, 4000), 'the same notification switch unmutes it');
+    await preferences.selectOption('#quiet', '30');
+    check((await poll(trayItems, (items) => items.includes('Turn off quiet'), 4000)).includes('Turn off quiet'), 'Quiet set through Settings updates the tray');
+    await clickTray('Turn off quiet');
+    await preferences.waitForFunction(() => document.querySelector<HTMLSelectElement>('#quiet')?.value === '0');
+    check(saved().quiet === undefined, 'the tray can turn Quiet off while Settings stays open');
+    await preferences.keyboard.down('Escape');
+    check(await poll(async () => preferences.isClosed(), Boolean, 3000), 'Escape closes Settings');
+
     await sendKey(app, 'dock', 'P', ['control', 'shift']);
     const commands = await panel();
     await commands.waitForSelector('#search:focus', { timeout: 5000 });
@@ -1168,7 +1224,7 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     // The tray: Open next unread, and the quiet choices.
     const items = await poll(trayItems, (all) => all.includes('Open next unread'), 5000);
     check(
-      JSON.stringify(items) === '["Show Kainos Talk","Commands…","Catch up","Open next unread","Send files to phone…","Quiet for 30 minutes","Quiet for 1 hour","Quiet until I turn it off","Quit Kainos Talk"]',
+      JSON.stringify(items) === '["Show Kainos Talk","Commands…","Catch up","Search across apps…","Settings…","Open next unread","Send files to phone…","Quiet for 30 minutes","Quiet for 1 hour","Quiet until I turn it off","Quit Kainos Talk"]',
       'the tray has Open next unread and the three quiet choices',
       JSON.stringify(items),
     );
@@ -3427,7 +3483,7 @@ async function run(profile: string): Promise<void> {
     await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Always show the dock', 5000);
     const dockOptions = await menuItems(app);
     check(
-      JSON.stringify(dockOptions) === '["Always show the dock","(Hidden services)","Choose apps…","Commands…","Catch up","Theme","Quiet","Start at login","(Send files to phone…)","Send copied text to the phone","Folder for phone files (Downloads)…"]',
+      JSON.stringify(dockOptions) === '["Always show the dock","(Hidden services)","Choose apps…","Commands…","Catch up","Search across apps…","Settings…","Theme","Quiet","Start at login","(Send files to phone…)","Send copied text to the phone","Folder for phone files (Downloads)…"]',
       'the Kainos mark opens the dock options: Always show the dock, Hidden services, Choose apps…, Theme, Quiet, Start at login, then Send files to phone… (greyed out, the phone is away), Send copied text to the phone, and the folder for phone files',
       JSON.stringify(dockOptions),
     );
@@ -3880,7 +3936,7 @@ async function run(profile: string): Promise<void> {
       const full = (await revealDock(app, page, 'messenger'))!;
       await clickInDock(app, page, page.locator('#dock-options'));
       await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Always show the dock', 5000);
-      check(JSON.stringify(await menuItems(app)) === '["Always show the dock","(Hidden services)","Choose apps…","Commands…","Catch up","Theme","Quiet","Start at login","(Send files to phone…)","Send copied text to the phone","Folder for phone files (Downloads)…"]', 'with nothing hidden, Hidden services is there but greyed out', JSON.stringify(await menuItems(app)));
+      check(JSON.stringify(await menuItems(app)) === '["Always show the dock","(Hidden services)","Choose apps…","Commands…","Catch up","Search across apps…","Settings…","Theme","Quiet","Start at login","(Send files to phone…)","Send copied text to the phone","Folder for phone files (Downloads)…"]', 'with nothing hidden, Hidden services is there but greyed out', JSON.stringify(await menuItems(app)));
       await rightClickTab(app, page, 'messenger');
       await poll(() => menus(app), (all) => all.at(-1)?.labels[0] === 'Reload Messenger', 5000);
       await clickMenuItem(app, 'Hide from dock');
