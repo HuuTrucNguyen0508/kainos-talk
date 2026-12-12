@@ -1,5 +1,5 @@
-import { BrowserWindow, ipcMain, screen, type BaseWindow, type IpcMainEvent, type NativeImage } from 'electron';
-import { join } from 'node:path';
+import { ipcMain, type BrowserWindow, type IpcMainEvent } from 'electron';
+import { toolWindow, type ToolOptions } from './tool-window.ts';
 import { PanelChannel, type PanelRow, type PanelState, type PanelTab } from '../shared/panel.ts';
 
 export interface Action extends PanelRow {
@@ -15,10 +15,7 @@ const titles: Record<PanelTab, string> = {
   'catch-up': 'Kainos Talk — Catch up',
 };
 
-export function createPanel(options: {
-  parent: BaseWindow;
-  icon: NativeImage;
-  background(): string;
+export function createPanel(options: ToolOptions & {
   content(tab: PanelTab): PanelContent;
 }) {
   let tab: PanelTab = 'commands';
@@ -64,30 +61,12 @@ export function createPanel(options: {
       update(true);
       return;
     }
-    const area = screen.getDisplayMatching(options.parent.getBounds()).workAreaSize;
-    const opened = new BrowserWindow({
-      parent: options.parent, title: titles[name],
-      width: Math.min(530, area.width), height: Math.min(590, area.height),
-      minWidth: 350, minHeight: 360,
-      // Hyprland still tiles a resizable child even with a dialog hint.
-      ...(process.platform === 'linux' && { type: 'dialog', resizable: false }),
-      show: false, icon: options.icon, backgroundColor: options.background(),
-      webPreferences: {
-        preload: join(__dirname, 'preload-panel.cjs'),
-        sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false,
-      },
-    });
+    const opened = toolWindow(options, 'panel', titles[name], 530, 590);
     panel = opened;
-    opened.setMenu(null);
-    opened.on('page-title-updated', (event) => event.preventDefault());
     opened.on('blur', () => {
       if (panel === opened && tab === 'commands' && !opened.isDestroyed()) opened.close();
     });
-    opened.webContents.on('will-navigate', (event) => event.preventDefault());
-    opened.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    opened.webContents.once('did-finish-load', () => { if (!opened.isDestroyed()) opened.show(); });
     opened.once('closed', () => { if (panel === opened) panel = undefined; });
-    void opened.loadFile(join(__dirname, 'renderer', 'panel.html'));
   }
   return { show, update, close: () => panel?.close(), contents: () => panel?.webContents };
 }

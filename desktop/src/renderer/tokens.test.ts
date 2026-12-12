@@ -24,7 +24,10 @@ const themeBlock = (id: ThemeId) => block(`:root[data-theme='${id}']`);
 
 test('every theme in the table has one token block, with the same tokens as the others', () => {
   const names = (id: ThemeId) => [...themeBlock(id).keys()].sort().join(' ');
-  for (const theme of THEMES) assert.equal(names(theme.id), names('daylight'), theme.id);
+  for (const theme of THEMES) {
+    assert.equal(names(theme.id), names('daylight'), theme.id);
+    assert.deepEqual(block(`.theme-sample[data-scheme='${theme.id}']`), themeBlock(theme.id));
+  }
   assert.equal(themeBlock('carbon').size, 30);
 });
 
@@ -37,7 +40,7 @@ test("each block's --surface and color-scheme match the table main paints with",
 
 test('with no theme picked, the page is Daylight, or Bakelite under a dark system', () => {
   const light = rules.find((rule) => rule.selector.split(/,\s*/).includes(`:root[data-theme='${SYSTEM_THEME.light}']`))!;
-  assert.deepEqual(light.selector.split(/,\s*/), [':root', ":root[data-theme='daylight']"]);
+  assert.deepEqual(light.selector.split(/,\s*/), [':root', ":root[data-theme='daylight']", ".theme-sample[data-scheme='daylight']"]);
   assert.deepEqual(block(':root:not([data-theme])'), themeBlock(SYSTEM_THEME.dark));
   assert.match(css, /@media \(prefers-color-scheme: dark\) \{\s*:root:not\(\[data-theme\]\)/);
 });

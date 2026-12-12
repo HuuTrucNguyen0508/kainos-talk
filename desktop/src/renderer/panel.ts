@@ -106,7 +106,11 @@ document.addEventListener('keydown', (event) => {
   else items[(index + 1) % items.length]?.focus();
 });
 
+list.addEventListener('animationend', () => { delete list.dataset.direction; });
 api.onState((next, reset) => {
+  const order = [...tabs].map((tab) => tab.dataset.tab);
+  list.toggleAttribute('data-cleared', next.tab === 'catch-up' && state?.tab === 'catch-up' && state.count > 0 && !next.count);
+  if (state && next.tab !== state.tab) list.dataset.direction = order.indexOf(next.tab) > order.indexOf(state.tab) ? 'right' : 'left';
   state = next;
   for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.tab === state.tab));
   document.querySelector('#count')!.textContent = state.count ? String(Math.min(state.count, 99)) + (state.count > 99 ? '+' : '') : '';
