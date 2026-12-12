@@ -42,6 +42,14 @@ test('Settings previews every theme and respects both system and app motion pref
       await page.screenshot({ path: process.env.KAINOS_VERIFY_DIR + '/settings-' + id + '.png', animations: 'disabled' });
     }
   }
+  const tabs = page.getByRole('tablist');
+  await tabs.getByRole('tab', { name: 'General' }).focus();
+  for (const [key, name] of [['ArrowDown', 'Notifications'], ['End', 'Shortcuts'], ['ArrowRight', 'General'], ['ArrowUp', 'Shortcuts'], ['Home', 'General']] as const) {
+    await page.keyboard.press(key);
+    assert.equal(await tabs.locator('[aria-selected=true]:focus').innerText(), name);
+    assert.equal(await page.getByRole('tabpanel', { name }).count(), 1);
+    assert.equal(await tabs.locator('[tabindex="0"]').count(), 1);
+  }
   const motion = page.locator('#reducedMotion');
   const animated = () => page.evaluate(() => getComputedStyle(document.querySelector('#dock')!, '::after').transitionDuration !== '0s');
   assert.equal(await animated(), true);
@@ -53,8 +61,9 @@ test('Settings previews every theme and respects both system and app motion pref
   assert.equal(await animated(), false);
   for (const width of [790, 640, 350]) {
     await page.setViewportSize({ width, height: width === 350 ? 360 : 598 });
+    await page.waitForSelector('nav[aria-orientation=' + (width > 680 ? 'vertical' : 'horizontal') + ']');
     for (const name of ['General', 'Notifications', 'Phone', 'Shortcuts']) {
-      await page.getByRole('button', { name, exact: true }).click();
+      await page.getByRole('tab', { name, exact: true }).click();
       const fits = await page.evaluate(() => document.body.scrollWidth <= innerWidth && document.querySelector('main')!.scrollWidth <= document.querySelector('main')!.clientWidth);
       assert.ok(fits, name + ' at ' + width);
       if (name === 'Phone') assert.ok(await page.locator('#clipboard').isDisabled());

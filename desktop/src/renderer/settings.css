@@ -28,7 +28,7 @@ select { color: var(--ink); }
 button:hover, select:hover { background: var(--well); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 nav button { text-align: left; color: var(--ink); font-weight: normal; }
-nav [aria-pressed=true] { color: var(--accent); background: var(--well); font-weight: bold; }
+nav [aria-selected=true] { color: var(--accent); background: var(--well); font-weight: bold; }
 main { overflow-y: auto; scrollbar-color: var(--outline) transparent; scrollbar-width: thin; }
 section { padding: 28px 32px 18px; }
 h2 { font-size: 21px; margin: 18px 0 8px; }

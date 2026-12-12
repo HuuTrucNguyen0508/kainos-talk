@@ -145,7 +145,11 @@ export function pictureComposer(api: SmsApi) {
       const result: PictureResult = await api.sendPicture({ key: target.key, to, jpeg, caption: caption.value })
         .catch(() => ({ status: 'unknown', error: 'The phone did not answer.' }));
       sending = false;
-      if (!state?.phone) return;
+      if (!state?.phone) {
+        return notice(result.status === 'sent' ? 'The previous phone sent the MMS.'
+          : result.status === 'failed' ? 'The previous phone could not send the MMS.'
+          : 'MMS unconfirmed. Check the previous phone before sending again.');
+      }
       const message = result.status === 'sent' ? `MMS sent to ${to}.`
         : result.status === 'unknown' ? `MMS to ${to} unconfirmed. Check your phone before sending again.`
         : `MMS to ${to} failed. ${result.error}`;
@@ -169,9 +173,10 @@ export function pictureComposer(api: SmsApi) {
 
   return {
     update(s: SmsState) {
+      const lostPhone = state?.phone && !s.phone;
       state = s;
       refresh?.();
-      if (!s.phone) {
+      if (lostPhone) {
         document.querySelector<HTMLDialogElement>('.mms')?.close();
         document.querySelector('.mms-notice')?.remove();
       }

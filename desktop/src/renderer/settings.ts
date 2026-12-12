@@ -9,14 +9,33 @@ declare global {
 const api = window.kainosSettings;
 const byId = (id: string) => document.getElementById(id)!;
 const input = (id: string) => byId(id) as HTMLInputElement;
-const tabs = document.querySelectorAll<HTMLButtonElement>('nav button');
-for (const tab of tabs) {
+const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role=tab]')];
+const narrow = matchMedia('(max-width: 680px)');
+const orient = () => document.querySelector('nav')!.setAttribute('aria-orientation', narrow.matches ? 'horizontal' : 'vertical');
+orient();
+narrow.addEventListener('change', orient);
+for (const [index, tab] of tabs.entries()) {
   tab.addEventListener('click', () => {
     for (const other of tabs) {
-      other.setAttribute('aria-pressed', String(other === tab));
+      other.tabIndex = other === tab ? 0 : -1;
+      other.setAttribute('aria-selected', String(other === tab));
       byId(other.getAttribute('aria-controls')!).hidden = other !== tab;
     }
     document.querySelector('main')!.scrollTop = 0;
+  });
+  tab.addEventListener('keydown', (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+    let next: number;
+    switch (event.key) {
+      case 'ArrowDown': case 'ArrowRight': next = (index + 1) % tabs.length; break;
+      case 'ArrowUp': case 'ArrowLeft': next = (index + tabs.length - 1) % tabs.length; break;
+      case 'Home': next = 0; break;
+      case 'End': next = tabs.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    tabs[next]!.focus();
+    tabs[next]!.click();
   });
 }
 document.addEventListener('keydown', (event) => {
@@ -112,9 +131,10 @@ api.onState((state) => {
   byId('folder-name').textContent = state.folder;
   byId('quiet-label').textContent = state.quiet ?? 'Notifications on';
   quiet.querySelector('[value=current]')?.remove();
+  quiet.options[0]!.textContent = state.quiet ? 'Turn off Quiet' : 'Off';
   if (state.quiet) {
-    const current = new Option('On', 'current', true, true);
-    current.disabled = true;
+    const current = new Option('Change duration…', 'current');
+    current.hidden = true;
     quiet.add(current, 0);
   }
   quiet.value = state.quiet ? 'current' : '0';

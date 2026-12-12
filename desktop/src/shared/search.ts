@@ -1,4 +1,6 @@
 export const SearchChannel = {
+  count: 'kainos-search:count',
+  counted: 'kainos-search:counted',
   query: 'kainos-search:query',
   state: 'kainos-search:state',
   open: 'kainos-search:open',
@@ -32,4 +34,13 @@ export interface SearchApi {
   onState(listener: (state: SearchState) => void): void;
   query(text: string): void;
   open(revision: number, kind: 'page' | 'text', index: number): void;
+}
+
+export function countPageMatches(renderedText: string, query: string): number {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return 0;
+  const text = renderedText.toLowerCase();
+  let count = 0;
+  for (let i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + needle.length)) count++;
+  return count;
 }

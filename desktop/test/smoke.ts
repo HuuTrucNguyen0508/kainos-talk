@@ -703,6 +703,20 @@ async function withAccountsProfile(): Promise<void> {
     await fixtures(ids);
     await chooser.locator('fieldset').evaluate((node) => node.scrollTop = 0);
     await chooser.screenshot({ path: join(verify, 'accounts-choose.png') });
+    await app.evaluate(({ session }, id) => {
+      const partition = session.fromPartition;
+      session.fromPartition = (name, options) => {
+        if (name === 'persist:service-' + id) {
+          session.fromPartition = partition;
+          throw Error('Simulated account setup failure');
+        }
+        return partition(name, options);
+      };
+    }, discord);
+    await chooser.locator('#save').click();
+    const errors = await poll(() => boxes(app), (list) => list.some((item) => item.type === 'error'), 4000);
+    check(errors.some((item) => item.message === 'Could not save your apps') &&
+      await chooser.locator(`input[value="${discord}"]`).isChecked(), 'setup failure explains the problem and keeps the selected accounts for retry');
     await chooser.locator('#save').click();
     let dock = await page('index');
     await dock.waitForSelector(`.tab[data-id="${other}"][data-status="ready"]`, { timeout: 10000 });
@@ -726,7 +740,8 @@ async function withAccountsProfile(): Promise<void> {
     await write(other, 'second');
     check(await read(mail) === 'first/profile=first' && await read(other) === 'second/profile=second', 'simultaneous logins isolate cookies and local storage');
     await run(mail, 'document.body.append("Shared agenda")');
-    await run(other, 'document.body.append("Shared agenda · Shared agenda")');
+    const scroll = await run(other, `document.body.append("Shared agenda · Shared agenda");
+      document.body.style.height="8000px"; window.scrollTo(0, 7000); window.scrollY`);
     await action(mail).click();
     await sendKey(app, 'dock', 'F', ['control', 'shift']);
     const lookup = await page('search');
@@ -736,6 +751,13 @@ async function withAccountsProfile(): Promise<void> {
     check(results.length === 2 && results.some((label) => /Proton Mail 2.*2 matches/s.test(label)) &&
       results.some((label) => /Proton Mail.*1 match/s.test(label)), 'Search returns separate rendered counts for both accounts', results.join(' '));
     await lookup.screenshot({ path: join(verify, 'search-accounts.png') });
+    check(scroll > 5000 && await run(other, 'window.scrollY') === scroll, 'counting matches leaves a background chat at its previous position');
+    await run(other, 'history.pushState(null, "", "#third"); document.body.prepend("Shared agenda "); true');
+    await lookup.getByText('3 matches').waitFor({ timeout: 5000 });
+    check(await lookup.locator('input').inputValue() === 'Shared agenda', 'a same-document navigation refreshes counts and keeps the query');
+    await run(mail, 'location.reload(); true');
+    await lookup.getByText('1 result', { exact: true }).waitFor({ timeout: 6000 });
+    check(!lookup.isClosed() && await lookup.locator('input').inputValue() === 'Shared agenda', 'another account can reload while Search stays open');
     await lookup.locator('main button').filter({ hasText: 'Proton Mail 2' }).click();
     check(await poll(() => activeTab(dock), (id) => id === other, 5000) === other, 'opening a search result selects its own account');
     await run(other, 'new Notification("Fixture extra") && true');

@@ -33,6 +33,14 @@ input {
   border: none;
   background: none;
 }
+input::-webkit-search-cancel-button {
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  cursor: pointer;
+  background: linear-gradient(45deg, transparent 45%, var(--accent) 45% 55%, transparent 55%),
+              linear-gradient(-45deg, transparent 45%, var(--accent) 45% 55%, transparent 55%);
+}
 input::placeholder { color: var(--ink-soft); }
 p, small, footer { font-size: 14px; color: var(--ink-soft); }
 p { margin: 10px 0 0; }

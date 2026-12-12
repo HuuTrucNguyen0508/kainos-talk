@@ -6,9 +6,15 @@
 // quiet meanwhile), and reports the pointer at the bottom edge for the auto-hiding dock.
 import { contextBridge, ipcRenderer } from 'electron';
 import { Channel, type NotificationRequest, type PageActivity } from '../shared/ipc.ts';
+import { countPageMatches, SearchChannel } from '../shared/search.ts';
 import { findService } from '../shared/services.ts';
 import type { CounterReading } from '../shared/unread.ts';
 import { reportBottomEdge } from './bottom-edge.ts';
+
+ipcRenderer.on(SearchChannel.count, (_event, id: number, query: string) => {
+  const matches = countPageMatches(document.body?.innerText ?? '', query);
+  ipcRenderer.send(SearchChannel.counted, id, matches);
+});
 
 interface Bridge {
   show(request: Omit<NotificationRequest, 'id'>): number;

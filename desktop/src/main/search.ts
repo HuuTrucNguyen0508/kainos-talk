@@ -57,7 +57,7 @@ export function createSearch(options: ToolOptions & {
           const old = previous.services[index]!;
           return id !== old.id || name !== old.name || webContents !== old.webContents;
         });
-      if (scopeChanged && query) return close();
+      if (next.phone !== previous.phone && query) return close();
       const textsChanged = checkTexts && (next.conversations.length !== previous.conversations.length ||
         next.conversations.some((conversation, i) => conversation !== previous.conversations[i]));
       if (scopeChanged || textsChanged || next.services.some((service, i) => service.status !== previous.services[i]!.status)) start(query);
@@ -82,13 +82,18 @@ export function createSearch(options: ToolOptions & {
       pending = new AbortController();
       const { signal } = pending;
       if (!query) return void run(signal);
-      for (const { webContents: page, status } of snapshot.services) {
-        if (!page || status !== 'ready') continue;
-        const navigate = (event: { isMainFrame: boolean }) => {
-          if (event.isMainFrame) close();
+      for (const { webContents: page } of snapshot.services) {
+        if (!page || page.isDestroyed()) continue;
+        const refreshPage = () => start(query);
+        const inPage = (_event: unknown, _url: string, mainFrame: boolean) => {
+          if (mainFrame) refreshPage();
         };
-        page.on('did-start-navigation', navigate);
-        signal.addEventListener('abort', () => page.off('did-start-navigation', navigate), { once: true });
+        page.on('did-navigate-in-page', inPage);
+        page.on('did-finish-load', refreshPage);
+        signal.addEventListener('abort', () => {
+          page.off('did-navigate-in-page', inPage);
+          page.off('did-finish-load', refreshPage);
+        }, { once: true });
       }
       timer = setTimeout(() => void run(signal), 180);
     }

@@ -5,6 +5,7 @@ import type { Picture, PictureResult } from '../src/shared/sms-picture.ts';
 
 declare global {
   interface Window {
+    forgetPhone(): void;
     receivedPictures: Picture[];
     typedTexts: number;
     finishPicture(result: PictureResult): void;
@@ -33,7 +34,10 @@ test('Texts previews one picture, keeps SMS separate and sends only on explicit 
     });
     Object.assign(window, { kainosSms: {
       onShown: (show: (visible: boolean) => void) => show(true),
-      onState: (render: (s: unknown) => void) => { window.phoneState = (can, number) => render(state(can, number)); },
+      onState: (render: (s: unknown) => void) => {
+        window.phoneState = (can, number) => render(state(can, number));
+        window.forgetPhone = () => render({ ...state(false), conversations: [], phone: null });
+      },
       onOpenKey: noop, onOpenCalls: noop, onOpenNewText: noop, onOpenDial: noop, markRead: noop,
       getState: async () => state(true),
       send: () => window.typedTexts++, reply: () => window.typedTexts++,
@@ -159,7 +163,15 @@ test('Texts previews one picture, keeps SMS separate and sends only on explicit 
   await page.getByRole('button', { name: 'Hide', exact: true }).click();
   await page.evaluate(() => window.finishPicture({ status: 'unknown', error: 'Disconnected' }));
   await page.getByText(/Check your phone/).waitFor();
-  assert.equal(await page.evaluate(() => window.receivedPictures.length), 4);
+  await file.setInputFiles(imageFile);
+  await dialog.getByText(/Carrier charges/).waitFor();
+  await number.fill('+33612345670');
+  await send.click();
+  await page.evaluate(() => window.forgetPhone());
+  await page.evaluate(() => window.finishPicture({ status: 'unknown', error: 'Disconnected' }));
+  const outcome = await page.getByText(/Check the previous phone/).innerText();
+  assert.ok(!outcome.includes('+33612345670'));
+  assert.equal(await page.evaluate(() => window.receivedPictures.length), 5);
   assert.equal(await page.evaluate(() => window.typedTexts), 0);
   assert.deepEqual(errors, []);
 });

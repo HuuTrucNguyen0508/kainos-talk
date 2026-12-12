@@ -11,16 +11,16 @@
 <body>
   <aside>
     <h1>Settings</h1>
-    <nav aria-label="Settings">
-      <button aria-controls="general" aria-pressed="true">General</button>
-      <button aria-controls="alerts" aria-pressed="false">Notifications</button>
-      <button aria-controls="phone" aria-pressed="false">Phone</button>
-      <button aria-controls="shortcuts" aria-pressed="false">Shortcuts</button>
+    <nav role="tablist" aria-label="Settings" aria-orientation="vertical">
+      <button role="tab" id="tab-general" tabindex="0" aria-controls="general" aria-selected="true">General</button>
+      <button role="tab" id="tab-alerts" tabindex="-1" aria-controls="alerts" aria-selected="false">Notifications</button>
+      <button role="tab" id="tab-phone" tabindex="-1" aria-controls="phone" aria-selected="false">Phone</button>
+      <button role="tab" id="tab-shortcuts" tabindex="-1" aria-controls="shortcuts" aria-selected="false">Shortcuts</button>
     </nav>
     <p>Changes apply right away.</p>
   </aside>
   <main>
-    <section id="general" aria-label="General">
+    <section id="general" role="tabpanel" aria-labelledby="tab-general">
       <h2>Appearance</h2>
       <fieldset id="themes" aria-label="Color theme"></fieldset>
       <label class="row"><span>Always show the dock<small>Keep the dock visible below your apps.</small></span><input id="dock" type="checkbox" role="switch" /></label>
@@ -29,7 +29,7 @@
       <div class="row"><span>Choose apps<small id="app-summary"></small></span><button id="manage">Manage…</button></div>
       <label class="row"><span>Start at login<small>Open Kainos Talk when you sign in.</small></span><input id="login" type="checkbox" role="switch" /></label>
     </section>
-    <section id="alerts" aria-label="Notifications" hidden>
+    <section id="alerts" role="tabpanel" aria-labelledby="tab-alerts" hidden>
       <h2>Quiet</h2>
       <p>Hold notifications until Quiet ends. Calls still ring.</p>
       <div class="row"><span id="quiet-label" role="status"></span><select id="quiet" aria-label="Quiet">
@@ -43,13 +43,13 @@
       <p>Turn off an app here to mute it and remove it from Catch up.</p>
       <div id="notifications"></div>
     </section>
-    <section id="phone" aria-label="Phone" hidden>
+    <section id="phone" role="tabpanel" aria-labelledby="tab-phone" hidden>
       <h2>Phone</h2>
       <div class="row"><span id="phone-name"></span><button id="controls"></button></div>
       <label class="row"><span>Copy from PC to phone<small>Automatically send newly copied text, including sensitive text, while connected. Off for each new pairing.</small></span><input id="clipboard" type="checkbox" role="switch" /></label>
       <div class="row"><span>Files from your phone<small id="folder-name"></small></span><button id="folder">Change folder…</button></div>
     </section>
-    <section id="shortcuts" aria-label="Shortcuts" hidden>
+    <section id="shortcuts" role="tabpanel" aria-labelledby="tab-shortcuts" hidden>
       <h2>In Kainos Talk</h2>
       <dl>
         <div class="row"><dt>Search across apps</dt><dd><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>F</kbd></dd></div>

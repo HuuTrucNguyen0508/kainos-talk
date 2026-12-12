@@ -1,6 +1,6 @@
-import type { Result, WebContents } from 'electron';
+import type { IpcMainEvent, WebContents } from 'electron';
 import type { ServiceStatus } from '../shared/ipc.ts';
-import type { PageResult } from '../shared/search.ts';
+import { SearchChannel, type PageResult } from '../shared/search.ts';
 
 export interface SearchService {
   readonly id: string;
@@ -16,33 +16,36 @@ export function pageStatus(service: SearchService): ServiceStatus['kind'] {
   return page.isLoadingMainFrame() ? 'loading' : 'ready';
 }
 
-/** A count is useful only for the document we searched. Never keep a selection in another tab. */
+let nextRequest = 0;
+
+// Chromium's findInPage scrolls the first match into view. Only use it after the user picks a tab.
 export async function searchPage(service: SearchService, query: string, signal: AbortSignal): Promise<PageResult> {
   const { name, webContents: page } = service;
   const status = pageStatus(service);
   if (!query || !page || status !== 'ready') return { name, matches: status };
   return new Promise((resolve) => {
-    let requestId: number;
+    const request = ++nextRequest;
+    const ipc = page.ipc;
     const finish = (matches: number | 'failed') => {
       clearTimeout(timer);
       signal.removeEventListener('abort', cancel);
-      page.off('found-in-page', found);
+      ipc.off(SearchChannel.counted, counted);
       page.off('destroyed', cancel);
       page.off('render-process-gone', cancel);
-      if (!page.isDestroyed() && !page.isCrashed()) page.stopFindInPage('clearSelection');
       resolve({ name, matches });
     };
     const cancel = () => finish('failed');
-    const found = (_event: unknown, result: Result) => {
-      if (result.requestId === requestId && result.finalUpdate) finish(result.matches);
+    const counted = (event: IpcMainEvent, id: unknown, matches: unknown) => {
+      if (id !== request || event.senderFrame !== page.mainFrame) return;
+      if (typeof matches === 'number' && Number.isSafeInteger(matches) && matches >= 0) finish(matches);
     };
     const timer = setTimeout(cancel, 2000);
-    page.on('found-in-page', found);
+    ipc.on(SearchChannel.counted, counted);
     page.once('destroyed', cancel);
     page.once('render-process-gone', cancel);
     signal.addEventListener('abort', cancel, { once: true });
     try {
-      requestId = page.findInPage(query, { findNext: true });
+      page.send(SearchChannel.count, request, query);
     } catch {
       cancel();
     }

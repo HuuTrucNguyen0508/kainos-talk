@@ -1,4 +1,4 @@
-import { WebContentsView, type BaseWindow } from 'electron';
+import { dialog, WebContentsView, type BaseWindow } from 'electron';
 import { join } from 'node:path';
 import { accountService, isAccountProvider, newAccount, type Account } from '../shared/accounts.ts';
 import { AppsChannel, type AppsChoices } from '../shared/apps.ts';
@@ -84,6 +84,13 @@ export function openAppsPage(options: AppsPageOptions): AppsPage {
     try {
       await options.onSave(ids, added);
       close();
+    } catch (error) {
+      console.warn('Could not save apps', error);
+      if (!options.win.isDestroyed()) await dialog.showMessageBox(options.win, {
+        type: 'error',
+        message: 'Could not save your apps',
+        detail: 'Your choices are still here. Try saving again or restart Kainos Talk.',
+      });
     } finally {
       busy = false;
     }
