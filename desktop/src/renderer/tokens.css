@@ -9,6 +9,8 @@
    a --lamp-bezel ring: the tile colour on Daylight, the brighter lit colour on the dark themes. */
 :root {
   --dock-h: 64px;
+  --move: 170ms cubic-bezier(.2,.8,.2,1);
+  --tint: 120ms linear;
 }
 
 /* Daylight: a white page, mist-grey panes and the deep teal of the Texts tile. */
@@ -297,5 +299,35 @@ svg.ic {
   *, *::before, *::after {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+.signal {
+  position: relative;
+  width: 300px;
+  max-width: 100%;
+  height: 3px;
+  margin-top: 16px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--rail-edge);
+}
+.signal::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 100%;
+  opacity: .45;
+  border-radius: 2px;
+  background: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion]) .signal::after {
+    width: 20%;
+    opacity: 1;
+    animation: travel 1.4s ease-in-out infinite alternate;
+  }
+  @keyframes travel {
+    to { transform: translateX(400%); }
   }
 }

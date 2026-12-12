@@ -1479,8 +1479,8 @@ async function quietAndKeys(profile: string, roomOrigin: string): Promise<void> 
     check(outgoing.key === key && outgoing.to === pictureTo && outgoing.caption === 'See you on Saturday!' && outgoing.jpeg.startsWith('/9j/'),
       'the fake phone gets a JPEG, caption and the confirmed number in one MMS request');
     smsPhone.send({ t: 'pictureResult', id: outgoing.id, status: 'sent', error: null });
-    const notice = await poll(() => inPage<string>('inbox', "document.querySelector('.mms-notice')?.innerText ?? ''"), (text) => text.includes(pictureTo), 4000);
-    check(notice.includes(pictureTo) && !smsPhone.frames.some((f) => f.t === 'send' || f.t === 'fileOffer'), 'the phone confirms the MMS without a separate SMS or file transfer');
+    const notice = await poll(() => inPage<string>('inbox', "document.querySelector('.mms-notice')?.innerText ?? ''"), (text) => text.includes('MMS sent to Sam.'), 4000);
+    check(notice.includes('MMS sent to Sam.') && !smsPhone.frames.some((f) => f.t === 'send' || f.t === 'fileOffer'), 'the phone confirms the MMS without a separate SMS or file transfer');
 
     // Until I turn it off lasts across a restart.
     await clickTray('Quiet until I turn it off');

@@ -1,4 +1,4 @@
-import { MAX_CAPTION, MAX_PICTURE_BYTES, pictureNumber, type PictureResult } from '../shared/sms-picture.ts';
+import { MAX_CAPTION, MAX_PICTURE_BYTES, pictureNumber, type PictureOutcome } from '../shared/sms-picture.ts';
 import type { SmsApi, SmsState } from '../shared/sms.ts';
 
 interface Destination {
@@ -49,7 +49,9 @@ function notice(message: string): void {
 export function pictureComposer(api: SmsApi) {
   let state: SmsState | undefined;
   let sending = false;
-  let pairing = 0;
+  document.addEventListener('drop', (event) => {
+    if (event.dataTransfer?.files.length) event.preventDefault();
+  });
   let refresh: (() => void) | undefined;
 
   function available(target: Destination): boolean {
@@ -61,6 +63,7 @@ export function pictureComposer(api: SmsApi) {
     if (sending) return notice('Your phone is still sending the previous MMS.');
     if (document.querySelector('.mms[open]')) return;
     if (!available(target)) return notice('Connect a phone that supports picture messages and choose one phone number.');
+    const generation = state!.phone!.generation;
     const file = files[0];
     if (!file || files.length !== 1 || !ACCEPT.includes(file.type) || file.size > SOURCE_LIMIT) {
       return notice('Choose one JPEG, PNG or WebP up to 20 MB.');
@@ -100,7 +103,10 @@ export function pictureComposer(api: SmsApi) {
     send.textContent = 'Send MMS';
     send.disabled = true;
     actions.append(remove, send);
-    dialog.append(heading, number, preview, caption, note, actions);
+    const progress = document.createElement('div');
+    progress.className = 'signal';
+    progress.hidden = true;
+    dialog.append(heading, number, preview, caption, progress, note, actions);
     dialog.onclose = () => {
       if (refresh === updateDialog) refresh = undefined;
       dialog.remove();
@@ -114,7 +120,8 @@ export function pictureComposer(api: SmsApi) {
       if (!jpeg || sending) return;
       const valid = !!pictureNumber(number.value);
       send.disabled = !available(target) || !valid;
-      note.textContent = !available(target) ? 'The phone or recipient changed. Check the conversation.'
+      note.textContent = state?.pairing ? 'Finish pairing before sending a picture.'
+        : !available(target) ? 'The phone or recipient changed. Check the conversation.'
         : !valid ? 'Enter one phone number with 7 to 15 digits.'
         : failure || `MMS via ${state!.phone!.name}. Carrier charges may apply.`;
     };
@@ -138,23 +145,29 @@ export function pictureComposer(api: SmsApi) {
     send.onclick = async () => {
       const to = pictureNumber(number.value);
       if (sending || !to || !jpeg || !available(target)) return;
-      const originalPairing = pairing;
+      if (state?.phone?.generation !== generation) return;
       sending = true;
       send.disabled = number.disabled = caption.disabled = true;
       note.className = '';
-      note.textContent = 'Waiting for your phone…';
-      remove.textContent = 'Hide';
-      const result: PictureResult = await api.sendPicture({ key: target.key, to, jpeg, caption: caption.value })
+      progress.hidden = false;
+      send.textContent = 'Sending…';
+      note.textContent = `Sending through ${state.phone.name}. This may take a couple of minutes.`;
+      remove.textContent = 'Hide and keep sending';
+      const result: PictureOutcome = await api.sendPicture({ generation, key: target.key, to, jpeg, caption: caption.value })
         .catch(() => ({ status: 'unknown', error: 'The phone did not answer.' }));
       sending = false;
-      if (!state?.phone || pairing !== originalPairing) {
+      progress.hidden = true;
+      send.textContent = 'Send MMS';
+      if (state?.phone?.generation !== generation || result.previousPhone) {
+        dialog.close();
         return notice(result.status === 'sent' ? 'The previous phone sent the MMS.'
           : result.status === 'failed' ? 'The previous phone could not send the MMS.'
           : 'MMS unconfirmed. Check the previous phone before sending again.');
       }
-      const message = result.status === 'sent' ? `MMS sent to ${to}.`
-        : result.status === 'unknown' ? `MMS to ${to} unconfirmed. Check your phone before sending again.`
-        : `MMS to ${to} failed. ${result.error}`;
+      const recipient = target.name || to;
+      const message = result.status === 'sent' ? `MMS sent to ${recipient}.`
+        : result.status === 'unknown' ? `MMS to ${recipient} unconfirmed. Check ${state.phone.name} before sending again.`
+        : `MMS to ${recipient} failed. ${result.error}`;
       if (!dialog.open || result.status === 'sent') {
         dialog.close();
         notice(message);
@@ -175,11 +188,10 @@ export function pictureComposer(api: SmsApi) {
 
   return {
     update(s: SmsState) {
-      const lostPhone = state?.phone && !s.phone;
+      const lostPhone = state?.phone && state.phone.generation !== s.phone?.generation;
       state = s;
       refresh?.();
       if (lostPhone) {
-        pairing++;
         document.querySelector<HTMLDialogElement>('.mms')?.close();
         document.querySelector('.mms-notice')?.remove();
       }
@@ -206,9 +218,15 @@ export function pictureComposer(api: SmsApi) {
         receive(event.clipboardData.files);
       });
       form.addEventListener('dragover', (event) => {
-        if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
+        if (!event.dataTransfer?.types.includes('Files')) return;
+        event.preventDefault();
+        form.toggleAttribute('data-drop', !button.hidden && !sending);
+      });
+      form.addEventListener('dragleave', (event) => {
+        if (!(event.relatedTarget instanceof Node && form.contains(event.relatedTarget))) form.removeAttribute('data-drop');
       });
       form.addEventListener('drop', (event) => {
+        form.removeAttribute('data-drop');
         if (!event.dataTransfer?.files.length) return;
         event.preventDefault();
         receive(event.dataTransfer.files);
