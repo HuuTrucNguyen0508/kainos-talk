@@ -1,0 +1,22 @@
+{
+  "request": {
+    "t": "sendPicture",
+    "id": "d20929d9-9125-4db4-b710-f4772d32245b",
+    "key": "sms|t:42",
+    "to": "+33612345678",
+    "jpeg": "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCAACAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJVAA//Z",
+    "caption": "À demain 📷"
+  },
+  "sent": {
+    "t": "pictureResult",
+    "id": "d20929d9-9125-4db4-b710-f4772d32245b",
+    "status": "sent",
+    "error": null
+  },
+  "unknown": {
+    "t": "pictureResult",
+    "id": "d20929d9-9125-4db4-b710-f4772d32245b",
+    "status": "unknown",
+    "error": "Android did not confirm the MMS."
+  }
+}

@@ -179,7 +179,7 @@ class SmsAwareHub(private val base: TalkHub, private val sms: SmsStore, scope: C
 
     private fun chatOf(c: SyncConversation): InboxChat {
         val last = c.messages.lastOrNull()
-        return InboxChat(c.key, c.title, c.isGroup, c.lastActivityMs, c.unread, last?.text, last?.sender, c.sender)
+        return InboxChat(c.key, c.title, c.isGroup, c.lastActivityMs, c.unread, last?.text, last?.sender, c.sender, c.pictureTo)
     }
 
     private fun threadOf(c: SyncConversation, limit: Int) = ChatThread(

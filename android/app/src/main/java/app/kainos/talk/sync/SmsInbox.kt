@@ -42,6 +42,9 @@ interface SmsStore {
     /** The one number a conversation goes to, if it has exactly one. */
     fun addressOf(key: String): String?
 
+    /** Only an unambiguous canonical recipient, never one inferred from messages. */
+    fun pictureAddressOf(key: String): String? = null
+
     /** Sends a text; the error, or null once it is handed to Android. */
     fun send(to: String, text: String): String?
 
@@ -144,7 +147,7 @@ class SmsInbox(private val context: Context, scope: CoroutineScope) : SmsStore {
                 val thread = newestFirst.first().thread
                 // Android's own list of who is in the thread; message addresses only as a fallback,
                 // since an incoming MMS also lists this phone's own number.
-                val people = recipients[thread]?.takeIf { it.isNotEmpty() }
+                val people = recipients[thread]?.people?.takeIf { it.isNotEmpty() }
                     ?: newestFirst.flatMap { it.participants }.filter { it.isNotBlank() }.distinctBy { PhoneNumbers.key(it) ?: it }
                 val title = people.joinToString(", ") { contacts.displayName(it) }.ifBlank { "Unknown sender" }
                 val readUpTo = prefs.getLong(thread.toString(), 0L)
@@ -156,7 +159,7 @@ class SmsInbox(private val context: Context, scope: CoroutineScope) : SmsStore {
                     isGroup = isGroup,
                     unread = newestFirst.count { it.incoming && !it.read && it.date > readUpTo },
                     lastActivityMs = newestFirst.first().date,
-                    // Group MMS replies would need MMS sending; Kainos Talk sends SMS only.
+                    pictureTo = recipients[thread]?.pictureTo,
                     canReply = canSend && people.size == 1,
                     numbers = people,
                     sender = senderKind(address, isContact = contacts.name(address) != null, isGroup = isGroup),
@@ -290,23 +293,33 @@ class SmsInbox(private val context: Context, scope: CoroutineScope) : SmsStore {
 
     override fun addressOf(key: String): String? {
         val thread = threadOf(key) ?: return null
-        return threadRecipients()[thread]?.singleOrNull()
+        return threadRecipients()[thread]?.people?.singleOrNull()
     }
 
+    override fun pictureAddressOf(key: String): String? {
+        val thread = threadOf(key) ?: return null
+        return threadRecipients()[thread]?.pictureTo
+    }
+
+    private data class Recipients(val people: List<String>, val pictureTo: String?)
+
     /** Who is in each thread, from Android's own thread table (it leaves this phone's number out). */
-    private fun threadRecipients(): Map<Long, List<String>> {
+    private fun threadRecipients(): Map<Long, Recipients> {
         val addresses = HashMap<String, String>()
         runCatching {
             context.contentResolver.query(Uri.parse("content://mms-sms/canonical-addresses"), arrayOf("_id", "address"), null, null, null)?.use { c ->
                 while (c.moveToNext()) c.getString(1)?.let { addresses[c.getLong(0).toString()] = it }
             }
         }
-        val threads = HashMap<Long, List<String>>()
+        val threads = HashMap<Long, Recipients>()
         runCatching {
             context.contentResolver.query(Uri.parse("content://mms-sms/conversations?simple=true"), arrayOf("_id", "recipient_ids"), null, null, null)?.use { c ->
                 while (c.moveToNext()) {
                     val ids = c.getString(1).orEmpty().split(' ').filter { it.isNotBlank() }
-                    threads[c.getLong(0)] = ids.mapNotNull { addresses[it] }.distinctBy { PhoneNumbers.key(it) ?: it }
+                    threads[c.getLong(0)] = Recipients(
+                        ids.mapNotNull { addresses[it] }.distinctBy { PhoneNumbers.key(it) ?: it },
+                        ids.singleOrNull()?.let { addresses[it] }?.let(::pictureNumber),
+                    )
                 }
             }
         }

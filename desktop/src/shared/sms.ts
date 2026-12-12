@@ -1,3 +1,4 @@
+import type { Picture, PictureResult } from './sms-picture.ts';
 import type { CallEntry, ContactsResult, LiveCall, SyncConversation } from './sync-protocol.ts';
 
 /** Everything the SMS view shows: the sync server's state. */
@@ -17,6 +18,7 @@ export interface SmsState {
     readonly canBrowse: boolean;
     /** Connected, and the phone searches its contacts for this PC (its hello lists `contacts`). */
     readonly canFindContacts: boolean;
+    readonly canSendPicture: boolean;
     /**
      * The paired phone tried to connect with a Kainos Talk release too old for this PC's protocol.
      * A newer one talks down to this PC, so it is never refused.
@@ -104,6 +106,7 @@ export const SmsChannel = {
   answerPairing: 'kainos-sms:answer-pairing',
   forgetPhone: 'kainos-sms:forget-phone',
   send: 'kainos-sms:send',
+  sendPicture: 'kainos-sms:send-picture',
   answer: 'kainos-sms:answer',
   hangUp: 'kainos-sms:hang-up',
   dial: 'kainos-sms:dial',
@@ -173,6 +176,7 @@ export interface SmsApi {
   forgetPhone(): void;
   /** A new text to a phone number. */
   send(to: string, text: string): void;
+  sendPicture(picture: Picture): Promise<PictureResult>;
   answer(): void;
   hangUp(): void;
   /** Calls a number, or the one number of a text conversation. */

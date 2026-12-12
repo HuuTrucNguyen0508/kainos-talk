@@ -1,3 +1,4 @@
+import { MAX_CAPTION, MAX_PICTURE_BYTES, isPictureKey, pictureNumber, type Picture, type PictureResult } from '../shared/sms-picture.ts';
 import { randomBytes, randomUUID, timingSafeEqual, X509Certificate } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { hostname, networkInterfaces } from 'node:os';
@@ -34,6 +35,16 @@ import {
   type SyncMessage,
 } from '../shared/sync-protocol.ts';
 import { LINK_LOST, NO_ANSWER, isPhoneNumber, mayHaveSent, type CallAudio, type PhoneBattery, type Returned, type SmsState } from '../shared/sms.ts';
+
+function isPicture(value: unknown): value is Picture {
+  if (!value || typeof value !== 'object') return false;
+  const { key, to, caption, jpeg } = value as Partial<Picture>;
+  if (key !== null && !isPictureKey(key)) return false;
+  if (typeof to !== 'string' || pictureNumber(to) !== to || typeof caption !== 'string' || caption.length > MAX_CAPTION) return false;
+  if (typeof jpeg !== 'string' || jpeg.length > MAX_PICTURE_BYTES / 3 * 4 || !jpeg.startsWith('/9j/')) return false;
+  const data = Buffer.from(jpeg, 'base64');
+  return data.toString('base64') === jpeg && data.at(-2) === 0xff && data.at(-1) === 0xd9;
+}
 
 export interface SmsSyncOptions {
   /** Where the certificate and the paired phone are kept. */
@@ -78,6 +89,7 @@ export interface SmsSync {
   forgetPhone(): void;
   /** Sends a new text to a number through the phone; false when no phone is connected. */
   send(to: string, text: string): boolean;
+  sendPicture(picture: unknown): Promise<PictureResult>;
   /** Answers the ringing call; false when no phone is connected or nothing rings. */
   answer(): boolean;
   /** Ends the call, or declines it while it rings. */
@@ -150,16 +162,18 @@ const CALL = '\u0000call';
 /** The failures and pending map's key for Ring phone. */
 const RING = '\u0000ring';
 const REPLY_TIMEOUT_MS = 30_000;
+// Allow the phone's two-minute MMS callback timeout to arrive first.
+const PICTURE_TIMEOUT_MS = 135_000;
 /** Why a browse or fetch fails on a phone whose Kainos Talk can't share folders. */
 const CANNOT_BROWSE = 'update Kainos Talk on the phone to browse its files';
 /** Why a contacts search fails on a phone whose Kainos Talk can't search its contacts. */
 const CANNOT_FIND_CONTACTS = 'update Kainos Talk on the phone to search its contacts';
 /** How a contacts search ends when a newer one is sent: the phone answers only the newest. */
 const SUPERSEDED = 'replaced by a newer search';
-/** What a browse, fetch or contacts search is answered with. */
-type Answer = Extract<PhoneFrame, { t: 'browseResult' | 'replyResult' | 'contactsResult' }>;
+/** What a browse, fetch, picture or contacts search is answered with. */
+type Answer = Extract<PhoneFrame, { t: 'browseResult' | 'replyResult' | 'contactsResult' | 'pictureResult' }>;
 /** What each request the phone answers by its id is answered with. */
-const EXPECTS = { browse: 'browseResult', fetch: 'replyResult', findContacts: 'contactsResult' } as const satisfies Record<string, Answer['t']>;
+const EXPECTS = { browse: 'browseResult', fetch: 'replyResult', findContacts: 'contactsResult', sendPicture: 'pictureResult' } as const satisfies Record<string, Answer['t']>;
 /** Why a text failed when the phone's thread shows it could not send it. */
 const NOT_SENT_ON_PHONE = 'the phone could not send it';
 const IMAGE_TIMEOUT_MS = 20_000;
@@ -356,7 +370,7 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
   const images = new Map<string, Buffer>();
   let imageBytes = 0;
   const imageWaiters = new Map<string, ((picture: Buffer | null) => void)[]>();
-  /** Browses, fetches and contacts searches the phone has not answered, by request ID. A fetch has no reply deadline. */
+  /** Browses, fetches, pictures and contacts searches the phone has not answered, by request ID. A fetch has no reply deadline. */
   const asked = new Map<string, { readonly expects: Answer['t']; readonly timer: NodeJS.Timeout | undefined; readonly settle: (answer: Answer | string) => void }>();
   /** While a phone is paired, another may ask to pair only until then (after Connect another phone). */
   let pairingOpenUntil = 0;
@@ -520,7 +534,7 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
         options.onFetchFailed?.(frame.id, frame.error);
       }
       return;
-    } else if (frame.t === 'browseResult' || frame.t === 'replyResult' || frame.t === 'contactsResult') {
+    } else if (frame.t === 'browseResult' || frame.t === 'replyResult' || frame.t === 'contactsResult' || frame.t === 'pictureResult') {
       const request = asked.get(frame.id);
       if (request?.expects === frame.t) {
         asked.delete(frame.id);
@@ -542,6 +556,7 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
   const callPending = () => pendingUnder(CALL);
   const canRing = () => connection !== undefined && phoneCaps.has('ring');
   const canBrowse = () => connection !== undefined && phoneCaps.has('files');
+  const canSendPicture = () => connection !== undefined && phoneCaps.has('sendPicture');
   const canFindContacts = () => connection !== undefined && phoneCaps.has('contacts');
 
   /** Sends a frame the phone answers by its id, and resolves with the answer, or why none came. */
@@ -552,7 +567,7 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
       const timer = frame.t !== 'fetch' ? setTimeout(() => {
         asked.delete(id);
         settle(NO_ANSWER);
-      }, REPLY_TIMEOUT_MS) : undefined;
+      }, frame.t === 'sendPicture' ? PICTURE_TIMEOUT_MS : REPLY_TIMEOUT_MS) : undefined;
       asked.set(id, { expects: EXPECTS[frame.t], timer, settle });
       connection!.send(frame);
     });
@@ -751,7 +766,7 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
         name: hostname(),
         listening: listenError ? { ok: false, error: listenError } : { ok: true, port },
         phone: phone
-          ? { name: phone.name, connected: connection !== undefined, battery: connection ? battery : null, canRing: canRing(), canBrowse: canBrowse(), canFindContacts: canFindContacts(), ...(phoneVersion !== undefined && !connection ? { otherVersion: 'older' as const } : {}) }
+          ? { name: phone.name, connected: connection !== undefined, battery: connection ? battery : null, canRing: canRing(), canBrowse: canBrowse(), canFindContacts: canFindContacts(), canSendPicture: canSendPicture(), ...(phoneVersion !== undefined && !connection ? { otherVersion: 'older' as const } : {}) }
           : null,
         pairing: pairing?.phase === 'shown' ? { device: pairing.device, code: pairing.code, pcAccepted: pairing.pcAccepted, phoneConfirmed: pairing.phoneConfirmed } : null,
         conversations: [...conversations.values()].sort((a, b) => b.lastActivityMs - a.lastActivityMs),
@@ -789,6 +804,21 @@ export async function startSmsSync(options: SmsSyncOptions): Promise<SmsSync> {
       if (!isPhoneNumber(to) || !text.trim()) return false;
       if (!connection) return notSent(NEW_TEXT, { text, to: to.trim() });
       return request(NEW_TEXT, (id) => ({ t: 'send', id, to: to.trim(), text }), { text, to: to.trim() });
+    },
+    async sendPicture(picture) {
+      if (!canSendPicture()) return { status: 'failed', error: connection ? 'Update Kainos Talk on the phone to send pictures.' : 'The phone is disconnected.' };
+      if (!isPicture(picture)) return { status: 'failed', error: 'Choose a JPEG and one phone number.' };
+      const { to, key, caption, jpeg } = picture;
+      if (key !== null && conversations.get(key)?.pictureTo !== to) {
+        return { status: 'failed', error: 'The conversation no longer has this one number.' };
+      }
+      if ([...asked.values()].some((request) => request.expects === 'pictureResult')) {
+        return { status: 'failed', error: 'Another MMS is in progress.' };
+      }
+      const answer = await ask({ t: 'sendPicture', id: randomUUID(), key, to, jpeg, caption });
+      if (typeof answer === 'string') return { status: 'unknown', error: answer };
+      if (answer.t !== 'pictureResult') return { status: 'unknown', error: 'Unexpected answer from the phone.' };
+      return answer.status === 'sent' ? { status: 'sent', error: null } : { status: answer.status, error: answer.error };
     },
     answer() {
       if (!connection || call?.phase !== 'ringing' || callPending()) return false;

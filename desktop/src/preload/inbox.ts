@@ -12,6 +12,7 @@ const api: SmsApi = {
   markRead: (key) => ipcRenderer.send(SmsChannel.markRead, key),
   answerPairing: (accept, code) => ipcRenderer.send(SmsChannel.answerPairing, accept === true, code),
   forgetPhone: () => ipcRenderer.send(SmsChannel.forgetPhone),
+  sendPicture: (picture) => ipcRenderer.invoke(SmsChannel.sendPicture, picture),
   send: (to, text) => ipcRenderer.send(SmsChannel.send, to, text),
   answer: () => ipcRenderer.send(SmsChannel.answer),
   hangUp: () => ipcRenderer.send(SmsChannel.hangUp),

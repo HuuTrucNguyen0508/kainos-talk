@@ -1,3 +1,4 @@
+import { isPictureKey, pictureNumber, type Picture, type PictureResult } from './sms-picture.ts';
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 
@@ -24,9 +25,9 @@ export const SYNC_VERSION = 7;
 /** The oldest phone this PC talks to; a newer one is welcome. */
 export const MIN_SYNC_VERSION = 7;
 /** What a side can do beyond the base protocol; each uses a feature only when the other lists it. */
-export type Capability = 'battery' | 'ring' | 'files' | 'contacts';
+export type Capability = 'battery' | 'ring' | 'files' | 'contacts' | 'sendPicture';
 /** This PC's capabilities, sent in the welcome. */
-export const PC_CAPS: readonly Capability[] = ['battery', 'ring', 'files', 'contacts'];
+export const PC_CAPS: readonly Capability[] = ['battery', 'ring', 'files', 'contacts', 'sendPicture'];
 export const SYNC_PORT = 48090;
 /** mDNS service type: `_kainos-talk._tcp`. */
 export const SYNC_SERVICE = 'kainos-talk';
@@ -141,6 +142,7 @@ export interface SyncConversation {
   readonly lastActivityMs: number;
   /** The phone still has this conversation's notification, so a reply can go out. */
   readonly canReply: boolean;
+  readonly pictureTo?: string;
   /** Oldest first, at most the last 200. */
   readonly messages: readonly SyncMessage[];
 }
@@ -257,6 +259,7 @@ export type ContactsResult = { readonly ok: true; readonly contacts: readonly Co
 
 /** Frames the phone sends. */
 export type PhoneFrame =
+  | ({ readonly t: 'pictureResult'; readonly id: string } & PictureResult)
   /** `commit` is `pairingCommit` of the nonce the phone sends later; null only from a phone before 7, to be denied. */
   | { readonly t: 'pair'; readonly v: number; readonly device: string; readonly commit: string | null }
   /** The phone's nonce, sent once the PC answered `pair` with its own. */
@@ -294,6 +297,7 @@ export type PhoneFrame =
 
 /** Frames the PC sends. */
 export type PcFrame =
+  | ({ t: 'sendPicture'; id: string } & Picture)
   | { t: 'pairCode'; nonce: string }
   | { t: 'paired'; deviceId: string }
   | { t: 'pairRefused' }
@@ -333,7 +337,7 @@ export type PcFrame =
   | TransferFrame;
 
 /** Types only the PC sends: one from the phone is a broken frame, not an unknown one. */
-const PC_ONLY: ReadonlySet<unknown> = new Set(['pairCode', 'paired', 'pairRefused', 'welcome', 'denied', 'reply', 'read', 'send', 'ping', 'getImage', 'answer', 'hangUp', 'dial', 'ring', 'browse', 'fetch', 'findContacts'] satisfies Exclude<PcFrame, TransferFrame>['t'][]);
+const PC_ONLY: ReadonlySet<unknown> = new Set(['pairCode', 'paired', 'pairRefused', 'welcome', 'denied', 'reply', 'read', 'send', 'ping', 'getImage', 'answer', 'hangUp', 'dial', 'ring', 'browse', 'fetch', 'findContacts', 'sendPicture'] satisfies Exclude<PcFrame, TransferFrame>['t'][]);
 
 const str = (value: unknown, max = 10_000): value is string => typeof value === 'string' && value.length <= max;
 const num = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
@@ -356,8 +360,10 @@ function parseConversation(raw: unknown): SyncConversation | undefined {
   if (!Array.isArray(messages) || messages.length > 200) return undefined;
   const parsed = messages.map(parseMessage);
   if (parsed.some((message) => message === undefined)) return undefined;
+  const pictureTo = !isGroup && canReply && isPictureKey(key) && str(raw.pictureTo, 16) && pictureNumber(raw.pictureTo) === raw.pictureTo
+    ? raw.pictureTo : undefined;
   // Missing (an older phone) or unknown: treat it as a person, who gets a reply box.
-  return { key, title, isGroup, sender: raw.sender === 'service' ? 'service' : 'person', unread: Math.max(0, Math.floor(unread)), lastActivityMs, canReply, messages: parsed as SyncMessage[] };
+  return { key, title, isGroup, ...(pictureTo && { pictureTo }), sender: raw.sender === 'service' ? 'service' : 'person', unread: Math.max(0, Math.floor(unread)), lastActivityMs, canReply, messages: parsed as SyncMessage[] };
 }
 
 const nullable = (value: unknown, max: number): value is string | null => value === null || str(value, max);
@@ -547,6 +553,13 @@ export function parsePhoneFrame(line: string): PhoneFrame | undefined {
       return { t: 'ignored' };
     case 'removed':
       return str(raw.key, 500) ? { t: 'removed', key: raw.key } : undefined;
+    case 'pictureResult': {
+      const { id, status, error } = raw;
+      if (!str(id, 36) || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) return undefined;
+      if (status === 'sent' && error === null) return { t: 'pictureResult', id, status, error };
+      if ((status === 'failed' || status === 'unknown') && filled(error, 200)) return { t: 'pictureResult', id, status, error };
+      return undefined;
+    }
     case 'replyResult':
       return isRequestId(raw.id) && bool(raw.ok) && (raw.error === null || str(raw.error, 100))
         ? { t: 'replyResult', id: raw.id, ok: raw.ok, error: raw.error as string | null }

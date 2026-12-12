@@ -31,7 +31,10 @@ object SyncProtocol {
     const val CAP_RING = "ring"
     const val CAP_FILES = "files"
     const val CAP_CONTACTS = "contacts"
-    val PHONE_CAPS: List<String> = listOf(CAP_BATTERY, CAP_RING, CAP_FILES, CAP_CONTACTS)
+    const val CAP_PICTURE = "sendPicture"
+    const val MAX_PICTURE_BYTES = 270_000
+    const val MAX_CAPTION = 1000
+    val PHONE_CAPS: List<String> = listOf(CAP_BATTERY, CAP_RING, CAP_FILES, CAP_CONTACTS, CAP_PICTURE)
     const val MAX_CAPS = 20
     const val MAX_CAP_LENGTH = 40
 
@@ -155,7 +158,7 @@ object SyncProtocol {
     fun battery(level: Int, charging: Boolean): String =
         jsonObject("t" to "battery", "level" to level.coerceIn(0, 100), "charging" to charging)
 
-    fun conversation(c: SyncConversation): String = frame("conversation") {
+    fun conversation(c: SyncConversation, includePictureTo: Boolean = false): String = frame("conversation") {
         put(
             "conversation",
             JSONObject()
@@ -168,6 +171,7 @@ object SyncProtocol {
                 .put("unread", c.unread)
                 .put("lastActivityMs", c.lastActivityMs)
                 .put("canReply", c.canReply)
+                .apply { if (includePictureTo && !c.isGroup && c.canReply) put("pictureTo", c.pictureTo) }
                 .put(
                     "messages",
                     JSONArray().apply {
@@ -411,6 +415,10 @@ object SyncProtocol {
         append('"')
     }
 
+    fun pictureResult(id: String, result: PictureResult): String = jsonObject(
+        "t" to "pictureResult", "id" to id, "status" to result.status, "error" to result.error,
+    )
+
     // --- Frames the PC sends: untrusted input ---
 
     fun parse(line: String): PcFrame? {
@@ -452,6 +460,16 @@ object SyncProtocol {
                 val to = text("to", 40)
                 val body = text("text", 5000)
                 if (id != null && to != null && body != null) PcFrame.Send(id, to, body) else null
+            }
+            "sendPicture" -> {
+                val id = text("id", 36)?.takeIf { PICTURE_ID.matches(it) } ?: return null
+                val to = text("to", 16)?.takeIf { pictureNumber(it) == it } ?: return null
+                val key = if (o.has("key") && o.isNull("key")) null else {
+                    text("key", 25)?.takeIf { Regex("sms[|]t:[0-9]{1,19}").matches(it) } ?: return null
+                }
+                val caption = text("caption", MAX_CAPTION) ?: return null
+                val jpeg = text("jpeg", MAX_PICTURE_BYTES / 3 * 4)?.takeIf { it.isNotEmpty() } ?: return null
+                PcFrame.SendPicture(id, key, to, jpeg, caption)
             }
             "ping" -> PcFrame.Ping
             "getImage" -> text("id", 100)?.let { PcFrame.GetImage(it) }
@@ -527,7 +545,7 @@ object SyncProtocol {
             // These frame types are valid only from the phone to the PC.
             "hello", "pair", "pairNonce", "pairConfirm", "battery", "conversation", "removed",
             "replyResult", "pong", "call", "callLog", "image", "shareText", "browseResult", "fetchFailed",
-            "contactsResult" -> null
+            "contactsResult", "pictureResult" -> null
             else -> PcFrame.Unknown(type)
         }
     }
@@ -590,6 +608,7 @@ data class SyncConversation(
     val numbers: List<String> = emptyList(),
     /** Whether the PC files this under people or notices; conversations without an SMS address are people. */
     val sender: SenderKind = SenderKind.PERSON,
+    val pictureTo: String? = null,
 )
 
 /** Matching phone numbers written differently ("+33 6 12…", "06 12…"): their last nine digits. */
@@ -630,6 +649,7 @@ sealed interface PcFrame {
 
     /** A new text to a number, typed on the PC. */
     data class Send(val id: String, val to: String, val text: String) : PcFrame
+    data class SendPicture(val id: String, val key: String?, val to: String, val jpeg: String, val caption: String) : PcFrame
     data object Ping : PcFrame
 
     /** The PC wants a picture from a message to show it. */

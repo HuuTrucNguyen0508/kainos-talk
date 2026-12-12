@@ -12,6 +12,22 @@ class SyncProtocolTest {
     private val vectors = JSONObject(File("../../protocol/sms-sync-vectors.json").readText())
 
     @Test
+    fun pictureFramesMatchTheDesktop() {
+        val vectors = JSONObject(File("../../protocol/picture-messaging.json").readText())
+        val request = vectors.getJSONObject("request")
+        val id = request.getString("id")
+        assertEquals(
+            PcFrame.SendPicture(id, "sms|t:42", "+33612345678", request.getString("jpeg"), "À demain 📷"),
+            SyncProtocol.parse(request.toString()),
+        )
+        for (result in listOf(PictureResult.Sent, PictureResult.Unknown)) {
+            val expected = vectors.getJSONObject(result.status)
+            val actual = JSONObject(SyncProtocol.pictureResult(id, result))
+            for (field in listOf("t", "id", "status", "error")) assertEquals(expected.get(field), actual.get(field))
+        }
+    }
+
+    @Test
     fun pairingCodesMatchTheDesktop() {
         val pairing = vectors.getJSONArray("pairing")
         for (i in 0 until pairing.length()) {
@@ -289,7 +305,7 @@ class SyncProtocolTest {
     fun protocol7FramesMatchTheVectorsExactly() {
         assertEquals(7, SyncProtocol.MIN_VERSION)
         assertEquals(7, SyncProtocol.VERSION)
-        assertEquals(listOf("battery", "ring", "files", "contacts"), SyncProtocol.PHONE_CAPS)
+        assertEquals(listOf("battery", "ring", "files", "contacts", "sendPicture"), SyncProtocol.PHONE_CAPS)
         val cases = vectors.getJSONArray("protocol7Frames")
         assertTrue(cases.length() > 0)
         for (i in 0 until cases.length()) {
@@ -325,7 +341,7 @@ class SyncProtocolTest {
             }
         }
         assertEquals(
-            """{"t":"hello","v":7,"deviceId":"5f1c2a","caps":["battery","ring","files","contacts"]}""",
+            """{"t":"hello","v":7,"deviceId":"5f1c2a","caps":["battery","ring","files","contacts","sendPicture"]}""",
             SyncProtocol.hello("5f1c2a"),
         )
     }
