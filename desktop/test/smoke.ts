@@ -772,6 +772,23 @@ async function withAccountsProfile(): Promise<void> {
     await run(other, 'history.pushState(null, "", "#fourth"); document.body.prepend("Shared agenda "); true');
     await currentRow.evaluate((button) => (button as HTMLButtonElement).click());
     check(await poll(() => activeTab(dock), (id) => id === other, 5000) === other, 'a visible result opens its original account during a background refresh');
+    await action(mail).click();
+    await sendKey(app, 'dock', 'F', ['control', 'shift']);
+    const refreshing = await page('search');
+    await refreshing.locator('input').fill('Shared agenda');
+    const visible = refreshing.locator('main button').filter({ hasText: 'Proton Mail 2' });
+    await visible.waitFor({ timeout: 5000 });
+    await visible.evaluate((row) => {
+      const list = row.closest('main')!;
+      const replace = list.replaceChildren.bind(list);
+      list.replaceChildren = (...nodes) => {
+        (row as HTMLButtonElement).click();
+        replace(...nodes);
+      };
+    });
+    await run(other, 'history.pushState(null, "", "#fifth"); document.body.prepend("Shared agenda "); true');
+    check(await poll(() => activeTab(dock), (id) => id === other, 3500) === other, 'a click between publication and repaint opens the visible account');
+    if (!refreshing.isClosed()) await refreshing.close();
     await run(other, 'new Notification("Fixture extra") && true');
     check(await poll(async () => bus!.notifications.some((item) => item.summary === 'Proton Mail 2 · Fixture extra'), Boolean, 5000), 'desktop notifications identify the numbered login');
     await clickMenu(dock, other, 'Mute notifications');

@@ -5,6 +5,7 @@ import type { Picture, PictureResult } from '../src/shared/sms-picture.ts';
 
 declare global {
   interface Window {
+    replacePhone(): void;
     forgetPhone(): void;
     receivedPictures: Picture[];
     typedTexts: number;
@@ -27,8 +28,9 @@ test('Texts previews one picture, keeps SMS separate and sends only on explicit 
     window.typedTexts = 0;
     const chat = { title: 'Juliette', key: 'sms|t:42', sender: 'person', isGroup: false, canReply: true, unread: 0,
       lastActivityMs: Date.now(), messages: [{ id: 'm1', timeMs: Date.now(), text: 'How was the coast?', outgoing: false }] };
+    let generation = 1;
     const state = (canSendPicture: boolean, pictureTo = to) => ({
-      name: 'Studio', phone: { name: 'Pixel 9', connected: true, canSendPicture }, pairing: null,
+      name: 'Studio', phone: { generation, name: 'Pixel 9', connected: true, canSendPicture }, pairing: null,
       conversations: [{ ...chat, pictureTo }, { ...chat, key: 'notice', title: 'Unknown sender' }],
       sending: [], failures: {}, returned: {}, sentAfterAll: {}, newText: {}, call: null, calls: [], callAction: {}, ringAction: {},
     });
@@ -36,6 +38,7 @@ test('Texts previews one picture, keeps SMS separate and sends only on explicit 
       onShown: (show: (visible: boolean) => void) => show(true),
       onState: (render: (s: unknown) => void) => {
         window.phoneState = (can, number) => render(state(can, number));
+        window.replacePhone = () => { generation++; render(state(true)); };
         window.forgetPhone = () => render({ ...state(false), conversations: [], phone: null });
       },
       onOpenKey: noop, onOpenCalls: noop, onOpenNewText: noop, onOpenDial: noop, markRead: noop,
@@ -186,5 +189,21 @@ test('Texts previews one picture, keeps SMS separate and sends only on explicit 
   assert.ok(!result.includes('+33612345671'));
   assert.equal(await page.evaluate(() => window.receivedPictures.length), 6);
   assert.equal(await page.evaluate(() => window.typedTexts), 0);
+  await file.setInputFiles(imageFile);
+  await dialog.getByText(/Carrier charges/).waitFor();
+  await number.fill('+33612345672');
+  await send.click();
+  await page.evaluate(() => {
+    window.replacePhone();
+    window.finishPicture({ status: 'sent', error: null });
+  });
+  const swapped = await page.locator('.mms-notice').innerText();
+  assert.match(swapped, /previous phone sent the MMS/);
+  assert.ok(!swapped.includes('+33612345672'));
+  await file.setInputFiles(imageFile);
+  await dialog.getByText(/Carrier charges/).waitFor();
+  await page.evaluate(() => window.replacePhone());
+  assert.equal(await dialog.count(), 0, 'same-name replacement closes the old preview');
+  assert.equal(await page.locator('.mms-notice').count(), 0);
   assert.deepEqual(errors, []);
 });

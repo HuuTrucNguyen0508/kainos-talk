@@ -42,6 +42,21 @@ test('local search labels each source, ignores late replies and opens the keyboa
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
   assert.deepEqual(await page.evaluate(() => Reflect.get(window, 'opened')), [3, 'text', 0]);
+  const rows = Array.from({ length: 14 }, (_, i) => ({ id: i + 1, title: 'Sam', sender: null, preview: 'boat ' + i }));
+  await reply({ ...results, revision: 4, pages: [], texts: rows });
+  const chosen = page.getByRole('button').filter({ hasText: 'boat 8' });
+  await chosen.focus();
+  const top = await chosen.evaluate((el) => el.getBoundingClientRect().top);
+  await page.evaluate(() => {
+    const status = document.querySelector('[role=status]')!;
+    new MutationObserver(() => status.dataset.repeated = 'yes').observe(status, { childList: true });
+  });
+  await reply({ ...results, revision: 5, pages: [], texts: [...rows.slice(1), rows[0]!] });
+  assert.equal(await chosen.evaluate((el) => el === document.activeElement), true, 'refresh keeps focus on the same conversation');
+  assert.ok(Math.abs(await chosen.evaluate((el) => el.getBoundingClientRect().top) - top) < 2);
+  assert.equal(await page.getByRole('status').getAttribute('data-repeated'), null);
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await page.evaluate(() => Reflect.get(window, 'opened')), [5, 'text', 7]);
   await input.fill('gone');
   assert.equal(await page.getByRole('button').count(), 0);
   await reply({ ...results, query: 'gone', pages: [], texts: [] });

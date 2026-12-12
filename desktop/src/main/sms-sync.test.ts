@@ -1058,7 +1058,7 @@ test('only an opted-in phone receives an explicit picture, with a matching numbe
   const server = await sync;
   const { request } = JSON.parse(readFileSync(new URL('../../../protocol/picture-messaging.json', import.meta.url), 'utf8'));
   const { key, to, jpeg, caption } = request;
-  const picture = { key, to, jpeg, caption };
+  const picture = { key, to, jpeg, caption, generation: server.state().phone!.generation };
   const old = await connectPaired(port, deviceId);
   assert.equal((await server.sendPicture({ ...picture, key: null })).status, 'failed');
   assert.equal(old.frames.some((f) => f.t === 'sendPicture'), false);
@@ -1148,12 +1148,13 @@ test('a phone that takes the place of another starts with none of its call log o
   await old.next('send');
   assert.equal(server.state().newText.sending, true);
 
+  const generation = server.state().phone!.generation;
   const pendingFetch = server.fetch('r1:notes.txt', 'before-replacement');
   await old.next('fetch');
   const before = phonesChanged;
   server.allowPairing();
   const galaxy = await newIdentity('Galaxy');
-  const next = await startPairing(port, 'Galaxy', galaxy);
+  const next = await startPairing(port, 'Pixel 9', galaxy);
   assert.ok(await until(() => server.state().pairing !== null));
   server.answerPairing(true, next.code);
   next.confirm();
@@ -1165,10 +1166,17 @@ test('a phone that takes the place of another starts with none of its call log o
   assert.deepEqual(server.state().newText, { sending: false, failure: null, returned: null }, 'nothing pending or failed from the old phone');
   await old.closed;
   assert.deepEqual(server.state().newText, { sending: false, failure: null, returned: null }, '... also once its link has closed');
-  const phone = await connectPaired(port, nextId, galaxy);
+  const phone = await connectPaired(port, nextId, galaxy, [...PHONE_CAPS, 'sendPicture']);
+  assert.ok(await until(() => !!server.state().phone?.canSendPicture));
+  assert.notEqual(server.state().phone!.generation, generation, 'a replacement with the same name starts a new pairing');
+  const { request } = JSON.parse(readFileSync(new URL('../../../protocol/picture-messaging.json', import.meta.url), 'utf8'));
+  const refused = await server.sendPicture({ ...request, key: null, generation });
+  assert.equal(refused.status, 'failed');
+  assert.match(refused.error!, /phone changed/);
   const asked = server.image('mms-part:1');
   assert.equal((await phone.next('getImage')).id, 'mms-part:1', 'the old phone\'s picture is not served from the cache');
   phone.send({ t: 'image', id: 'mms-part:1', mime: null, data: null, error: 'not available' });
   assert.equal(await asked, null);
+  assert.equal(phone.frames.some((f) => f.t === 'sendPicture'), false);
   phone.close();
 });
