@@ -143,13 +143,16 @@ test('Texts previews one picture, keeps SMS separate and sends only on explicit 
   assert.ok(await page.getByRole('button', { name: 'Sending…' }).isDisabled());
   assert.equal(await page.locator('.mms .signal').isVisible(), true);
   await page.evaluate(() => document.documentElement.setAttribute('data-reduce-motion', ''));
-  const still = await page.locator('.mms .signal').evaluate((bar) => {
+  const still = () => page.locator('.mms .signal').evaluate((bar) => {
     const fill = getComputedStyle(bar, '::after');
     return fill.width === getComputedStyle(bar).width && fill.opacity === '0.45' && fill.animationName === 'none';
   });
-  assert.equal(still, true);
+  assert.equal(await still(), true);
   if (output) await page.screenshot({ path: output + '-waiting.png' });
   await page.evaluate(() => document.documentElement.removeAttribute('data-reduce-motion'));
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.equal(await still(), true);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   const [picture] = await page.evaluate(() => window.receivedPictures);
   assert.equal(picture?.caption, 'À demain 📷');
   assert.equal(picture?.key, 'sms|t:42');
@@ -232,7 +235,7 @@ test('Texts previews one picture, keeps SMS separate and sends only on explicit 
   await file.setInputFiles({ name: 'portrait.jpg', mimeType: 'image/jpeg',
     buffer: Buffer.concat([jpeg.subarray(0, 2), orientation6, jpeg.subarray(2)]) });
   await dialog.getByText(/Carrier charges/).waitFor();
-  const portrait = await dialog.locator('canvas').evaluate((node) => {
+  const portrait = await dialog.locator('canvas').evaluate((node: HTMLCanvasElement) => {
     const box = node.getBoundingClientRect();
     return node.height > node.width && Math.abs(box.width - box.height * node.width / node.height) < 1;
   });

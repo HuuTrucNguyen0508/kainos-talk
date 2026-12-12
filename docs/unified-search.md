@@ -13,4 +13,4 @@ The desktop app runs the search locally. It keeps no search history or website i
 
 Text inside an open email or an embedded preview may be missing from the count. Use the app’s own search to find it or to search older messages that have yet to load.
 
-Kainos refreshes the counts when a tab opens a different page. If new messages arrive on the same page, repeat your search to include them.
+While you type, the old results dim until the new ones are ready. When a tab opens a different page, Kainos refreshes the counts and keeps your selection if it still matches. If new messages arrive on the same page, repeat your search to include them.

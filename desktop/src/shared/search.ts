@@ -1,9 +1,12 @@
+import type { ServiceIcon } from './services.ts';
+
 export const SearchChannel = {
   count: 'kainos-search:count',
   counted: 'kainos-search:counted',
   query: 'kainos-search:query',
   state: 'kainos-search:state',
   open: 'kainos-search:open',
+  rendered: 'kainos-search:rendered',
 } as const;
 
 export const MAX_SEARCH_LENGTH = 200;
@@ -25,8 +28,8 @@ export interface SearchState {
   readonly query: string;
   readonly phone: string | undefined;
   readonly conversations: number;
-  readonly pages: readonly PageResult[];
-  readonly texts: readonly TextResult[];
+  readonly pages: readonly (PageResult & { id: number; icon: ServiceIcon; accountNumber?: number })[];
+  readonly texts: readonly (TextResult & { id: number })[];
   readonly more: boolean;
 }
 

@@ -440,7 +440,9 @@ async function start(): Promise<void> {
     services: () => state.serviceOrder.filter(isOn).flatMap((id) => {
       const runtime = runtimeById(id);
       if (!runtime || runtime.service.localPage || runtime.service.nativeApp) return [];
-      return [{ id, name: runtime.service.name, status: runtime.status().kind, webContents: runtime.view()?.webContents }];
+      const { name, icon, account } = runtime.service;
+      return [{ id, name, icon, ...(account && { accountNumber: account.number }),
+        status: runtime.status().kind, webContents: runtime.view()?.webContents }];
     }),
     openText: (key, messageId) => {
       showOnTab('inbox');

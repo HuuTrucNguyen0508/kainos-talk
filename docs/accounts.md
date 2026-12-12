@@ -9,7 +9,7 @@ You can keep separate logins open for Gmail, Proton Mail, WhatsApp, Messenger, a
 3. Select **Save**, or **Start** on first launch.
 4. Sign in through the service in the new tab. If you added several tabs, the last one opens first.
 
-The original tab keeps its login and name. The new tab has a number, such as **Gmail 2**. The number stays with the icon when the dock runs out of room for names. You can also find the tab by name in **Commands**.
+The original tab keeps its login and name. The new tab has a number, such as **Gmail 2**. Look for the square number at the bottom right of the icon in Search, Your apps and the compact dock. Round badges show unread counts. You can also find the tab by name in **Commands**.
 
 The service controls sign-in. Google can still decline a sign-in inside an app.
 
